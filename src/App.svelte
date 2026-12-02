@@ -17,7 +17,7 @@
   import type {
     ArtistPage, AuthStatus, Collection, Explore, GenrePage, Home, Library,
     Lyrics, PlayerState, PlaylistCard, Related, SearchResults, Settings as SettingsT,
-    Shelf, ShelfItem, Track, View, CtxTarget, LyricsFont, LyricsStyle,
+    Shelf, ShelfItem, Track, View, CtxTarget, LyricsFont, LyricsStyle, ExportStatus,
   } from './lib/types';
   import { coverFor, itemToTrack, preloadNowCover } from './lib/cover';
   import {
@@ -176,6 +176,9 @@
   // ---- offline / downloads ----
   const ONLINE_ONLY = new Set(['home', 'explore', 'search', 'charts', 'new-releases', 'genre']);
   let dlTracks = $state<Track[]>([]);
+  /** MP3 export progress (desktop only). */
+  let exp = $state<ExportStatus | null>(null);
+  const canExport = !isPhone;
   let fDl = $derived(filterTracks(dlTracks, filterQ));
   let confirmRm = $state<string | null>(null);
   let colSourceId = $derived(
@@ -598,6 +601,17 @@
       }
       player = next;
     }).then((u) => unsubs.push(u));
+    listen<ExportStatus>('export', (e) => {
+      const was = exp?.running;
+      exp = e.payload;
+      if (was && !e.payload.running) {
+        const s = e.payload;
+        const n = s.done + s.skipped;
+        if (s.failed) toast(tr('Exported {n} songs as MP3, {f} failed', { n, f: s.failed }), 'error', 6000);
+        else if (n) toast(tr('Exported {n} songs as MP3 to {dir}', { n, dir: s.dir ?? '' }), 'info', 6000);
+      }
+    }).then((u) => unsubs.push(u));
+    api.exportStatus().then((s) => { exp = s; }).catch(() => {});
     listen<{ error?: string }>('auth', (ev) => {
       if (ev.payload?.error) {
         toast(tr("Sign-in didn't work: YouTube Music still sees you as signed out. Close the sign-in window and try again; if it keeps failing, send the diagnostics."), 'error', 9000);
@@ -1137,6 +1151,25 @@
       }
       refreshOffline();
     } catch (e) { fail(e, "Couldn't change this download"); }
+  }
+  /** Queue songs for MP3 export (they line up behind a running export). */
+  async function exportMp3(tracks: Track[], folder: string | null, numbered = false) {
+    const list = tracks.filter((t) => t.id);
+    if (!list.length) { toast(tr('Nothing to export'), 'info', 2200); return; }
+    try {
+      const dir = await api.exportMp3(list, folder, numbered);
+      exp = exp?.running
+        ? { ...exp, total: exp.total + list.length }
+        : { running: true, total: list.length, done: 0, skipped: 0, failed: 0, current: null, dir };
+      toast(tr('Exporting {n} songs as MP3…', { n: list.length }), 'info', 2600);
+    } catch (e) { fail(e, "Couldn't start the MP3 export"); }
+  }
+  async function cancelExport() {
+    try { await api.exportCancel(); toast(tr('MP3 export cancelled'), 'info', 2200); } catch (e) { fail(e, "Couldn't cancel the export"); }
+  }
+  function exportLabel(): string {
+    if (!exp?.running) return tr('MP3');
+    return `${tr('Cancel')} · ${exp.done + exp.skipped + exp.failed}/${exp.total}`;
   }
   async function loadDownloads() {
     try { dlTracks = await api.offlineTracks(); } catch { dlTracks = []; }
@@ -2021,6 +2054,7 @@
       const albumId = c.albumId || t.album_id;
       if (albumId) out.push({ label: tr('Go to album'), icon: Album02Icon, onclick: () => go({ id: 'album', albumId }) });
       if (online) out.push({ label: tr('Copy link'), icon: Link01Icon, onclick: () => copyLink({ video: t.id }) });
+      if (canExport && (online || off.playable.has(t.id))) out.push({ label: tr('Export as MP3'), icon: MusicNote01Icon, onclick: () => exportMp3([t], null) });
       return out;
     }
     const k = c.coll;
@@ -2037,6 +2071,18 @@
         label: !have ? tr('Download') : have.done < have.total ? tr('Cancel download') : tr('Remove download'),
         icon: !have ? Download04Icon : have.done < have.total ? Cancel01Icon : Delete02Icon,
         onclick: () => downloadColl(k),
+      });
+    }
+    if (canExport && k.kind !== 'artist' && (online || sourceInfo(k.id))) {
+      out.push({
+        label: exp?.running ? tr('Cancel MP3 export') : tr('Export as MP3'), icon: MusicNote01Icon,
+        onclick: async () => {
+          if (exp?.running) return cancelExport();
+          try {
+            const col = await openCollection(k.kind, k.id);
+            await exportMp3(col.tracks, col.name || k.title, k.kind === 'album');
+          } catch (e) { fail(e, "Couldn't start the MP3 export"); }
+        },
       });
     }
     if (online && auth.signed_in) {
@@ -3152,6 +3198,12 @@
                   {:else}<Hi icon={Cancel01Icon} size={16} /> Cancel · {ls.done}/{ls.total}{/if}
                 </button>
               {/if}
+              {#if canExport && (!off.offline || sourceInfo('liked'))}
+                <button class="btn ghost sm" type="button" title={exp?.running ? tr('Cancel MP3 export') : tr('Save every song as an MP3 file in your Music folder')}
+                  onclick={() => exp?.running ? cancelExport() : exportMp3(library?.liked ?? [], 'Liked songs')}>
+                  <Hi icon={exp?.running ? Cancel01Icon : MusicNote01Icon} size={16} /> {exportLabel()}
+                </button>
+              {/if}
             </div>
             <TrackTable tracks={likedShown} currentId={player.track?.id} playing={player.playing}
               onPlay={(t, i) => playTracks(fLiked, i)}
@@ -3265,7 +3317,20 @@
           </div>
         {/if}
         {#if dlTracks.length}
-          <h2 class="shelf-title" style="margin:28px 0 12px">{tr('Songs')}</h2>
+          <div class="liked-h" style="margin:28px 0 12px">
+            <h2 class="shelf-title" style="margin:0">{tr('Songs')}</h2>
+            {#if canExport}
+              <button class="btn ghost sm" type="button" title={exp?.running ? tr('Cancel MP3 export') : tr('Save every song as an MP3 file in your Music folder')}
+                onclick={() => exp?.running ? cancelExport() : exportMp3(dlTracks, 'Downloads')}>
+                <Hi icon={exp?.running ? Cancel01Icon : MusicNote01Icon} size={16} /> {exportLabel()}
+              </button>
+              {#if exp?.dir && !exp.running}
+                <button class="btn ghost sm" type="button" onclick={() => api.exportReveal(exp?.dir).catch((e) => fail(e, "Couldn't open the folder"))}>
+                  {tr('Open MP3 folder')}
+                </button>
+              {/if}
+            {/if}
+          </div>
           <div class="lib-filter">
             <FilterBar bind:value={filterQ} placeholder={tr('Search downloads  (Ctrl+F)')} count={`${fDl.length} of ${dlTracks.length}`} />
           </div>
@@ -3434,6 +3499,17 @@
                 {#if collection.tracks.length}
                   <button class="btn ghost" type="button" title={tr('Copy this list as CSV (title, artist, album, duration, id)')} onclick={exportCollection}>
                     <Hi icon={Link01Icon} size={18} /> {tr('Export CSV')}
+                  </button>
+                {/if}
+                {#if canExport && collection.tracks.length}
+                  <button class="btn ghost" type="button" title={exp?.running ? tr('Cancel MP3 export') : tr('Save every song as an MP3 file in your Music folder')}
+                    onclick={() => exp?.running ? cancelExport() : exportMp3(collection!.tracks, collection!.name, collection!.kind === 'album')}>
+                    <Hi icon={exp?.running ? Cancel01Icon : MusicNote01Icon} size={18} /> {exportLabel()}
+                  </button>
+                {/if}
+                {#if canExport && exp?.dir && !exp.running && exp.done + exp.skipped > 0}
+                  <button class="btn ghost" type="button" onclick={() => api.exportReveal(exp?.dir).catch((e) => fail(e, "Couldn't open the folder"))}>
+                    {tr('Open MP3 folder')}
                   </button>
                 {/if}
                 {#if auth.signed_in && !off.offline}

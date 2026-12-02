@@ -47,6 +47,8 @@ hex = "0.4"
 zeroize = { version = "1", features = ["derive"] }
 url = "2"
 sentry = { version = "0.49", default-features = false, features = ["backtrace", "contexts", "panic", "anyhow", "reqwest", "rustls"] }
+mp3lame-encoder = "0.3"
+id3 = "1"
 
 
 [target.'cfg(target_os = "linux")'.dependencies]

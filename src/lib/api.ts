@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
-  ArtistPage, AuthStatus, NetState, OfflineSource, OfflineStatus, Collection, Explore, GenrePage, Home, Library,
+  ArtistPage, AuthStatus, NetState, ExportStatus, OfflineSource, OfflineStatus, Collection, Explore, GenrePage, Home, Library,
   LikeState, Lyrics, PlayerState, Related, SearchResults, Settings, Track, SavedSession, UiSession,
 } from './types';
 
@@ -135,6 +135,12 @@ export const api = {
   offlinePause: (on: boolean) => invoke<void>('offline_pause', { on }),
   offlineCollection: (id: string) => invoke<Collection | null>('offline_collection', { id }),
   offlineTracks: () => invoke<Track[]>('offline_tracks'),
+  /** Export songs as tagged MP3s to ~/Music/Tarn/<folder>; resolves to that folder. */
+  exportMp3: (tracks: Track[], folder?: string | null, numbered = false) =>
+    invoke<string>('export_mp3', { tracks, folder: folder ?? null, numbered }),
+  exportStatus: () => invoke<ExportStatus>('export_status'),
+  exportCancel: () => invoke<void>('export_cancel'),
+  exportReveal: (dir?: string | null) => invoke<void>('export_reveal', { dir: dir ?? null }),
   /** Phone remote (desktop only): LAN web page with a one-time token. */
   remoteStart: () => invoke<RemoteInfo>('remote_start'),
   remoteStop: () => invoke<void>('remote_stop'),

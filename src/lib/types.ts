@@ -424,6 +424,17 @@ export interface OfflineStatus {
   paused: boolean;
 }
 
+/** Progress of the MP3 export queue (`export` event / export_status). */
+export interface ExportStatus {
+  running: boolean;
+  total: number;
+  done: number;
+  skipped: number;
+  failed: number;
+  current: string | null;
+  dir: string | null;
+}
+
 export interface OfflineSource {
   id: string;
   kind: 'playlist' | 'album' | 'liked';

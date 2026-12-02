@@ -469,5 +469,15 @@
   "DJ": "DJ",
   "AutoMix DJ on: club-style mixes": "AutoMix DJ pornit: mixuri ca în club",
   "Like a club DJ: picks a move for every song. Builds up and drops straight into the next song's hook, blends on the beat with a bass swap, or echoes out right on the phrase": "Ca un DJ în club: alege o mișcare pentru fiecare piesă. Face build-up și intră direct pe refrenul/drop-ul piesei următoare, mixează pe beat cu schimb de bas, sau iese cu ecou fix pe final de frază",
-  "Sign-in didn't work: YouTube Music still sees you as signed out. Close the sign-in window and try again; if it keeps failing, send the diagnostics.": "Conectarea n-a mers: YouTube Music te vede tot ca deconectat. Închide fereastra de conectare și încearcă din nou; dacă tot nu merge, trimite diagnosticul."
+  "Sign-in didn't work: YouTube Music still sees you as signed out. Close the sign-in window and try again; if it keeps failing, send the diagnostics.": "Conectarea n-a mers: YouTube Music te vede tot ca deconectat. Închide fereastra de conectare și încearcă din nou; dacă tot nu merge, trimite diagnosticul.",
+  "MP3": "MP3",
+  "Export as MP3": "Exportă ca MP3",
+  "Cancel MP3 export": "Anulează exportul MP3",
+  "MP3 export cancelled": "Export MP3 anulat",
+  "Nothing to export": "Nimic de exportat",
+  "Exporting {n} songs as MP3…": "Se exportă {n} melodii ca MP3…",
+  "Exported {n} songs as MP3 to {dir}": "Am exportat {n} melodii ca MP3 în {dir}",
+  "Exported {n} songs as MP3, {f} failed": "Am exportat {n} melodii ca MP3, {f} au eșuat",
+  "Save every song as an MP3 file in your Music folder": "Salvează fiecare melodie ca fișier MP3 în folderul Muzică",
+  "Open MP3 folder": "Deschide folderul MP3"
 }

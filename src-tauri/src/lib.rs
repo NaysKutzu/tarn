@@ -3,6 +3,7 @@ mod automix;
 mod diag;
 mod cache;
 mod offline;
+mod export;
 mod color;
 pub mod decode;
 mod eq;
@@ -121,6 +122,8 @@ pub struct App {
     /// Last library liked track list - used to open LM without rustypipe.
     liked_tracks: Mutex<Vec<Track>>,
     pub offline: std::sync::Arc<offline::Offline>,
+    /// MP3 export queue (Export to MP3 on playlists / albums / liked).
+    exporter: std::sync::Arc<export::Exporter>,
     /// True while music.youtube.com is unreachable (checked in the background).
     net_down: std::sync::atomic::AtomicBool,
     /// Earliest time a failed blend may be retried while offline.
@@ -217,6 +220,7 @@ impl App {
             liked_ids: Mutex::new(std::collections::HashSet::new()),
             liked_tracks: Mutex::new(Vec::new()),
             offline,
+            exporter: export::Exporter::new(),
             net_down: std::sync::atomic::AtomicBool::new(false),
             blend_retry: Mutex::new(None),
             stats,
@@ -2279,6 +2283,56 @@ fn offline_collection(app: State<Arc<App>>, id: String) -> Option<Collection> {
     app.offline.collection(&app.ytm.cache, &id)
 }
 
+/// Export songs as tagged MP3s under ~/Music/Tarn/<folder>/. Returns the folder.
+#[tauri::command]
+fn export_mp3(
+    app: State<Arc<App>>,
+    handle: AppHandle,
+    tracks: Vec<Track>,
+    folder: Option<String>,
+    numbered: Option<bool>,
+) -> Result<String, String> {
+    if cfg!(mobile) {
+        return Err("MP3 export is only available on desktop".into());
+    }
+    if tracks.is_empty() {
+        return Err("Nothing to export".into());
+    }
+    let dir = app
+        .exporter
+        .enqueue(tracks, folder.as_deref(), numbered.unwrap_or(false));
+    let ex = app.exporter.clone();
+    let ytm = app.ytm.clone();
+    let http = app.http.clone();
+    let off = app.offline.clone();
+    let h = handle.clone();
+    let emit: Arc<dyn Fn(&export::Status) + Send + Sync> = Arc::new(move |s| {
+        let _ = h.emit("export", s.clone());
+    });
+    tauri::async_runtime::spawn(ex.run(ytm, http, off, emit));
+    Ok(dir.to_string_lossy().into())
+}
+
+#[tauri::command]
+fn export_status(app: State<Arc<App>>) -> export::Status {
+    app.exporter.status()
+}
+
+#[tauri::command]
+fn export_cancel(app: State<Arc<App>>) {
+    app.exporter.cancel();
+}
+
+#[tauri::command]
+fn export_reveal(app: State<Arc<App>>, dir: Option<String>) -> Result<(), String> {
+    let dir = dir
+        .or_else(|| app.exporter.status().dir)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(export::base_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    export::reveal(&dir).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn offline_tracks(app: State<Arc<App>>) -> Vec<Track> {
     app.offline.all_tracks(&app.ytm.cache)
@@ -2959,6 +3013,10 @@ pub fn run() {
             offline_pause,
             offline_collection,
             offline_tracks,
+            export_mp3,
+            export_status,
+            export_cancel,
+            export_reveal,
             next,
             prev,
             like_track,
