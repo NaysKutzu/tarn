@@ -435,7 +435,7 @@ fn mock_library() -> Library {
     }
 }
 
-async fn restore_session(app: &App) {
+async fn restore_session(app: &App, handle: &AppHandle) {
     if is_mock() {
         app.session_ready
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -452,6 +452,24 @@ async fn restore_session(app: &App) {
                     auth::StoreKind::Keyring => "keyring",
                     auth::StoreKind::EncryptedFile => "encrypted_file",
                 };
+                let complete = auth::session_complete_from_header(&header);
+                // Mark signed-in as soon as cookies are applied so the UI does
+                // not flash "Sign in" while account_menu is still in flight.
+                if complete {
+                    {
+                        let mut a = app.auth.lock();
+                        a.signed_in = true;
+                        a.mock = false;
+                        a.store = Some(store_label.into());
+                    }
+                    let _ = handle.emit(
+                        "auth",
+                        serde_json::json!({ "signed_in": true, "restored": true }),
+                    );
+                }
+                // Unblock Home / library waiters before the slow account fetch.
+                app.session_ready
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
                 // Cold start: account_menu often flakes (network / SAPISIDHASH
                 // race). Retry a few times before deciding.
                 let mut account = None;
@@ -473,12 +491,13 @@ async fn restore_session(app: &App) {
                         .await;
                     }
                 }
-                if account.is_none() && !auth::session_complete_from_header(&header) {
+                if account.is_none() && !complete {
                     // Google-only jar → guest "Settings" menu. Safe to drop.
                     eprintln!("restore session: incomplete cookies; clearing");
                     crate::diag::log("restore session: incomplete session — clearing");
                     let _ = app.ytm.set_cookie_header(None).await;
                     let _ = app.store.clear();
+                    *app.auth.lock() = AuthStatus::default();
                 } else {
                     // Keep a complete jar even when account_menu flakes.
                     // Clearing here logged people out on every relaunch.
@@ -493,6 +512,7 @@ async fn restore_session(app: &App) {
                     a.account = account;
                     a.store = Some(store_label.into());
                 }
+                return;
             }
         }
         Ok(None) => {}
@@ -2062,10 +2082,11 @@ async fn open_login(app: State<'_, Arc<App>>, handle: AppHandle) -> Result<(), S
 }
 
 async fn apply_session(app: &App, header: String) -> anyhow::Result<()> {
+    let complete = crate::auth::session_complete_from_header(&header);
     crate::diag::log(format!(
         "apply_session: cookies={:?} complete={}",
         crate::auth::header_cookie_names(&header),
-        crate::auth::session_complete_from_header(&header)
+        complete
     ));
     let kind = app.store.save(&header)?;
     crate::diag::log(format!("apply_session: stored as {kind:?}"));
@@ -2079,6 +2100,20 @@ async fn apply_session(app: &App, header: String) -> anyhow::Result<()> {
     // SAPISIDHASH used the wrong-domain cookie. Keep the login window open.
     let Some(account) = account.filter(|a| !crate::innertube::account_name_is_guest(&a.name))
     else {
+        if complete {
+            // Cookies look real — keep them. Wiping here deleted a good session
+            // when the user re-opened Sign in while account_menu was flaky.
+            let mut a = app.auth.lock();
+            a.signed_in = true;
+            a.mock = false;
+            a.account = None;
+            a.store = Some(match kind {
+                auth::StoreKind::Keyring => "keyring".into(),
+                auth::StoreKind::EncryptedFile => "encrypted_file".into(),
+            });
+            crate::diag::log("apply_session: account pending; keeping complete cookies");
+            return Ok(());
+        }
         let _ = app.ytm.set_cookie_header(None).await;
         let _ = app.store.clear();
         anyhow::bail!("account menu looks logged out; retrying with fresher cookies");
@@ -2811,7 +2846,7 @@ pub fn run() {
             let handle_restore = handle.clone();
             let cold_play = launch_play.clone();
             tauri::async_runtime::spawn(async move {
-                restore_session(&app_restore).await;
+                restore_session(&app_restore, &handle_restore).await;
                 // Frontend often mounts before restore finishes and would keep
                 // signed_in=false forever without this - library/playlists stay empty
                 // until a manual reload.
