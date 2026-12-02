@@ -3,6 +3,8 @@ mod automix;
 mod diag;
 mod cache;
 mod offline;
+#[cfg(desktop)]
+mod export;
 mod color;
 pub mod decode;
 mod eq;
@@ -2319,6 +2321,48 @@ fn offline_tracks(app: State<Arc<App>>) -> Vec<Track> {
     app.offline.all_tracks(&app.ytm.cache)
 }
 
+/// Save a track as MP3 (desktop). Picks a path, ensures ffmpeg + cache, encodes.
+#[cfg(desktop)]
+#[tauri::command]
+async fn export_mp3(app: State<'_, Arc<App>>, track: Track) -> Result<Option<String>, String> {
+    if track.id.is_empty() {
+        return Err("Missing track id".into());
+    }
+    let Some(dest) = export::pick_save_path(&track) else {
+        return Ok(None);
+    };
+    let dest = if dest.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("mp3")) == Some(true)
+    {
+        dest
+    } else {
+        dest.with_extension("mp3")
+    };
+
+    let ffmpeg = export::ensure().await.map_err(|e| e.to_string())?;
+
+    if !app.ytm.cache.has_complete(&track.id) {
+        if app.is_offline() {
+            return Err("Not downloaded — available when you're back online".into());
+        }
+        app.ytm.prefetch(&track.id).await;
+        if !app.ytm.cache.has_complete(&track.id) {
+            return Err("Couldn't download this track for export".into());
+        }
+    }
+
+    let src = app.ytm.cache.final_path(&track.id);
+    export::convert_mp3(&ffmpeg, &src, &dest, &track)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(Some(dest.display().to_string()))
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+async fn export_mp3(_track: Track) -> Result<Option<String>, String> {
+    Err("MP3 export runs on the desktop app".into())
+}
+
 /// Background reachability check; flips the effective offline flag.
 fn net_loop(handle: AppHandle, app: Arc<App>) {
     tauri::async_runtime::spawn(async move {
@@ -2994,6 +3038,7 @@ pub fn run() {
             offline_pause,
             offline_collection,
             offline_tracks,
+            export_mp3,
             next,
             prev,
             like_track,

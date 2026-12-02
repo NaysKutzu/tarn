@@ -37,6 +37,7 @@ symphonia = { version = "0.5", default-features = false, features = ["aac", "iso
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 anyhow = "1"
 dirs = "6"
+flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 parking_lot = "0.12"
 chacha20poly1305 = "0.10"
@@ -94,6 +95,7 @@ tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 tauri-plugin-deep-link = "2"
 tauri = { version = "2", features = ["tray-icon"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+rfd = "0.15"
 
 [profile.release]
 lto = false

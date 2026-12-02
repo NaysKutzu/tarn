@@ -135,6 +135,8 @@ export const api = {
   offlinePause: (on: boolean) => invoke<void>('offline_pause', { on }),
   offlineCollection: (id: string) => invoke<Collection | null>('offline_collection', { id }),
   offlineTracks: () => invoke<Track[]>('offline_tracks'),
+  /** Save a track as MP3 (desktop). Returns the path, or null if cancelled. */
+  exportMp3: (track: Track) => invoke<string | null>('export_mp3', { track }),
   /** Phone remote (desktop only): LAN web page with a one-time token. */
   remoteStart: () => invoke<RemoteInfo>('remote_start'),
   remoteStop: () => invoke<void>('remote_stop'),

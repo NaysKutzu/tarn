@@ -2030,6 +2030,8 @@
       const albumId = c.albumId || t.album_id;
       if (albumId) out.push({ label: tr('Go to album'), icon: Album02Icon, onclick: () => go({ id: 'album', albumId }) });
       if (online) out.push({ label: tr('Copy link'), icon: Link01Icon, onclick: () => copyLink({ video: t.id }) });
+      sep();
+      out.push({ label: tr('Save as MP3…'), icon: Download04Icon, onclick: () => exportMp3(t) });
       return out;
     }
     const k = c.coll;
@@ -2237,6 +2239,18 @@
       toast(tr('Copied {n} songs as CSV', { n: c.tracks.length }), 'info', 2800);
     } catch {
       toast(tr("Couldn't copy to the clipboard"), 'error', 2800);
+    }
+  }
+
+  async function exportMp3(track: Track) {
+    if (!track?.id) return;
+    toast(tr('Saving as MP3…'), 'info', 2400);
+    try {
+      const path = await api.exportMp3(track);
+      if (!path) return;
+      toast(tr('Saved MP3'), 'info', 3200);
+    } catch (e) {
+      fail(e, "Couldn't save MP3");
     }
   }
 
