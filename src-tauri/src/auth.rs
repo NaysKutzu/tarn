@@ -401,14 +401,31 @@ impl SessionStore {
     }
 
     pub fn load(&self) -> Result<Option<(String, StoreKind)>> {
-        match keyring_get() {
-            Ok(Some(s)) if !s.is_empty() => return Ok(Some((s, StoreKind::Keyring))),
-            _ => {}
+        let keyring = match keyring_get() {
+            Ok(Some(s)) if !s.is_empty() => Some(s),
+            _ => None,
+        };
+        let file = self.load_file()?;
+        // Prefer a complete jar. A stale/incomplete keyring entry used to win
+        // over a good encrypted file and leave the user signed out.
+        match (keyring, file) {
+            (Some(k), Some(f)) => {
+                let k_ok = session_complete_from_header(&k);
+                let f_ok = session_complete_from_header(&f);
+                if f_ok && !k_ok {
+                    Ok(Some((f, StoreKind::EncryptedFile)))
+                } else if k_ok || session_ready_from_header(&k) {
+                    Ok(Some((k, StoreKind::Keyring)))
+                } else if f_ok || session_ready_from_header(&f) {
+                    Ok(Some((f, StoreKind::EncryptedFile)))
+                } else {
+                    Ok(Some((k, StoreKind::Keyring)))
+                }
+            }
+            (Some(k), None) => Ok(Some((k, StoreKind::Keyring))),
+            (None, Some(f)) => Ok(Some((f, StoreKind::EncryptedFile))),
+            (None, None) => Ok(None),
         }
-        if let Some(s) = self.load_file()? {
-            return Ok(Some((s, StoreKind::EncryptedFile)));
-        }
-        Ok(None)
     }
 
     pub fn clear(&self) -> Result<()> {

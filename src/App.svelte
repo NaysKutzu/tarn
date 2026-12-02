@@ -550,10 +550,16 @@
         void loadLibrary();
       } else {
         // restore_session may finish after first auth(); listen('auth') handles
-        // the happy path, this is a backup if the event is missed.
-        setTimeout(() => {
+        // the happy path. Poll for a bit in case the event was missed while
+        // account_menu was still retrying.
+        let tries = 0;
+        const poll = () => {
+          tries += 1;
           api.auth().then((a) => {
-            if (!a.signed_in) return;
+            if (!a.signed_in) {
+              if (tries < 20) setTimeout(poll, 500);
+              return;
+            }
             auth = a;
             void api.libraryCached().then((cached) => {
               if (cached && !library) {
@@ -564,8 +570,11 @@
             }).catch(() => {});
             void loadLibrary({ retries: 4 });
             if (!home) void loadHome();
-          }).catch(() => {});
-        }, 900);
+          }).catch(() => {
+            if (tries < 20) setTimeout(poll, 500);
+          });
+        };
+        setTimeout(poll, 400);
       }
     })();
     import('@tauri-apps/api/app').then((m) => m.getVersion()).then((v) => { appVersion = v; }).catch(() => {});
@@ -2816,19 +2825,19 @@
     </div>
     <div class="side-foot">
       <div class="acct-row">
-        {#if auth.signed_in && auth.account}
+        {#if auth.signed_in}
           <div class="acct">
-            {#if auth.account.photo}
+            {#if auth.account?.photo}
               <Cover src={auth.account.photo} size={32} round class="av" alt="" />
             {:else}
               <span class="av"><Hi icon={UserCircle02Icon} size={20} /></span>
             {/if}
             <div style="min-width:0">
               <div class="nm clamp one">
-                {auth.account.name}
+                {auth.account?.name ?? tr('Signed in')}
                 {#if auth.mock}<span class="badge">{tr('Preview')}</span>{/if}
               </div>
-              {#if auth.account.handle}<div class="hd">{auth.account.handle}</div>{/if}
+              {#if auth.account?.handle}<div class="hd">{auth.account.handle}</div>{/if}
             </div>
           </div>
         {:else}
