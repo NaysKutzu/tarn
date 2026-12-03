@@ -29,6 +29,8 @@ export interface JamInfo {
   error: string | null;
 }
 
+export type PlaylistPrivacy = 'PUBLIC' | 'UNLISTED' | 'PRIVATE';
+
 /** Song time -> video time for a song's music video. */
 export interface VideoSeg {
   primary_ms: number;
@@ -95,6 +97,11 @@ export const api = {
   playlistsContaining: (videoId: string) => invoke<string[]>('playlists_containing', { videoId }),
   playlistRemove: (playlistId: string, videoId: string) =>
     invoke<void>('playlist_remove', { playlistId, videoId }),
+  /** 'PUBLIC' | 'UNLISTED' | 'PRIVATE' for a playlist you own, else null. */
+  playlistPrivacy: (playlistId: string) =>
+    invoke<PlaylistPrivacy | null>('playlist_privacy', { playlistId }),
+  playlistSetPrivacy: (playlistId: string, privacy: PlaylistPrivacy) =>
+    invoke<void>('playlist_set_privacy', { playlistId, privacy }),
   playlistRename: (playlistId: string, title: string) =>
     invoke<void>('playlist_rename', { playlistId, title }),
   librarySave: (id: string, save: boolean) => invoke<void>('library_save', { id, save }),

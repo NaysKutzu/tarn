@@ -108,7 +108,7 @@ pub struct Player {
     /// so the heart does not flip to the next song mid-crossfade.
     pending_rating: Arc<Mutex<Option<(bool, bool)>>>,
     /// Original playlist order while shuffle is on (for restore + Up next).
-    linear_queue: Arc<Mutex<Option<Vec<Track>>>>,
+    linear_queue: Arc<Mutex<Option<Linear>>>,
     /// Per-track loudness / beat cache.
     analyzer: Arc<Mutex<Option<Arc<Analyzer>>>>,
     /// Loudness normalization target in LUFS (None = off).
@@ -278,23 +278,29 @@ impl Player {
     }
 
     /// Put the current track first, shuffle the rest. Updates `index` to 0.
-    fn shuffle_queue_view(queue: &mut Vec<Track>, index: &mut usize) {
+    /// Shuffle `queue` with the current entry first. Returns, for each new
+    /// position, where that entry was before (the shuffle map).
+    fn shuffle_queue_view(queue: &mut Vec<Track>, index: &mut usize) -> Vec<usize> {
         use rand::seq::SliceRandom;
         if queue.len() <= 1 {
             *index = 0;
-            return;
+            return (0..queue.len()).collect();
         }
         let cur = (*index).min(queue.len() - 1);
-        let current = queue[cur].clone();
-        let mut rest: Vec<Track> = queue
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != cur)
-            .map(|(_, t)| t.clone())
-            .collect();
+        let mut rest: Vec<usize> = (0..queue.len()).filter(|&i| i != cur).collect();
         rest.shuffle(&mut rand::thread_rng());
-        *queue = std::iter::once(current).chain(rest).collect();
+        let order: Vec<usize> = std::iter::once(cur).chain(rest).collect();
+        *queue = order.iter().map(|&i| queue[i].clone()).collect();
         *index = 0;
+        order
+    }
+
+    /// Start shuffling `linear` with entry `index` playing first.
+    fn shuffled(linear: Vec<Track>, index: usize) -> (Vec<Track>, usize, Linear) {
+        let mut q = linear.clone();
+        let mut i = index;
+        let map = Self::shuffle_queue_view(&mut q, &mut i);
+        (q, i, Linear { tracks: linear, map })
     }
 
     pub fn play_gen(&self) -> u64 {
@@ -436,26 +442,27 @@ impl Player {
 
     fn install_queue(
         s: &mut PlayerState,
-        linear_queue: &Arc<Mutex<Option<Vec<Track>>>>,
+        linear_queue: &Arc<Mutex<Option<Linear>>>,
         queue: Vec<Track>,
         index: usize,
     ) -> usize {
         if s.shuffle {
             let mut lin = linear_queue.lock();
-            if lin
-                .as_ref()
-                .is_some_and(|orig| Self::same_track_set(orig, &queue))
+            if let Some(l) = lin
+                .as_mut()
+                .filter(|l| Self::same_track_set(&l.tracks, &queue))
             {
                 // Same playlist (e.g. click in Up next) - keep linear, keep order.
+                if !same_ids(&s.queue, &queue) {
+                    l.map = l.match_map(&queue);
+                }
                 s.queue = queue;
                 s.index = index;
                 index
             } else {
                 // New playlist while shuffle is on: remember linear, show shuffled.
-                *lin = Some(queue.clone());
-                let mut q = queue;
-                let mut i = index;
-                Self::shuffle_queue_view(&mut q, &mut i);
+                let (q, i, l) = Self::shuffled(queue, index);
+                *lin = Some(l);
                 s.queue = q;
                 s.index = i;
                 i
@@ -1156,22 +1163,25 @@ impl Player {
         }
         if on {
             let mut lin = self.linear_queue.lock();
-            if lin.is_none() {
-                *lin = Some(s.queue.clone());
-            }
-            let source = lin.as_ref().cloned().unwrap_or_else(|| s.queue.clone());
             let cur_id = s
                 .track
                 .as_ref()
                 .map(|t| t.id.clone())
                 .or_else(|| s.queue.get(s.index).map(|t| t.id.clone()));
-            let cur_idx = cur_id
-                .as_ref()
-                .and_then(|id| source.iter().position(|t| &t.id == id))
-                .unwrap_or(s.index.min(source.len().saturating_sub(1)));
-            let mut q = source;
-            let mut i = cur_idx;
-            Self::shuffle_queue_view(&mut q, &mut i);
+            // Where the playing entry is in the order being shuffled. By
+            // position, not id: the same song can be queued twice.
+            let (source, cur_idx) = match lin.take() {
+                Some(l) => {
+                    let at = l.linear_index(&s.queue, s.index, cur_id.as_deref());
+                    (l.tracks, at)
+                }
+                None => {
+                    let at = nearest_copy(&s.queue, s.index, cur_id.as_deref());
+                    (s.queue.clone(), at)
+                }
+            };
+            let (q, i, l) = Self::shuffled(source, cur_idx);
+            *lin = Some(l);
             s.queue = q;
             s.index = i;
             // Keep track pointer on the same song (now at 0).
@@ -1192,14 +1202,11 @@ impl Player {
                     .as_ref()
                     .map(|t| t.id.clone())
                     .or_else(|| s.queue.get(s.index).map(|t| t.id.clone()));
-                s.queue = linear;
-                if let Some(id) = cur_id {
-                    s.index = s
-                        .queue
-                        .iter()
-                        .position(|t| t.id == id)
-                        .unwrap_or(0);
-                }
+                // Back to the copy that is actually playing, not the first
+                // one with the same id.
+                let at = linear.linear_index(&s.queue, s.index, cur_id.as_deref());
+                s.queue = linear.tracks;
+                s.index = at;
                 crate::diag::log(format!(
                     "shuffle off: restored linear, index={}",
                     s.index
@@ -1253,16 +1260,29 @@ impl Player {
         let mut s = self.state.lock();
         let i = s.index.saturating_add(1).min(s.queue.len());
         let cur_id = s.queue.get(s.index).map(|t| t.id.clone());
+        let at = self
+            .linear_queue
+            .lock()
+            .as_ref()
+            .map(|l| (l.linear_index(&s.queue, s.index, cur_id.as_deref()) + 1).min(l.tracks.len()));
         for (k, t) in tracks.iter().enumerate() {
             s.queue.insert(i + k, t.clone());
         }
-        if let Some(lin) = self.linear_queue.lock().as_mut() {
-            let at = cur_id
-                .and_then(|id| lin.iter().position(|t| t.id == id))
-                .map(|p| p + 1)
-                .unwrap_or(lin.len());
+        if let (Some(lin), Some(at)) = (self.linear_queue.lock().as_mut(), at) {
+            let n = tracks.len();
+            let valid = lin.map.len() + n == s.queue.len();
             for (k, t) in tracks.into_iter().enumerate() {
-                lin.insert(at + k, t);
+                lin.tracks.insert(at + k, t);
+            }
+            if valid {
+                for m in lin.map.iter_mut().filter(|m| **m >= at) {
+                    *m += n;
+                }
+                for k in 0..n {
+                    lin.map.insert(i + k, at + k);
+                }
+            } else {
+                lin.map = lin.match_map(&s.queue);
             }
         }
     }
@@ -1271,7 +1291,7 @@ impl Player {
         let mut s = self.state.lock();
         s.queue.extend(tracks.iter().cloned());
         if let Some(lin) = self.linear_queue.lock().as_mut() {
-            lin.extend(tracks);
+            lin.push_back(tracks, s.queue.len());
         }
     }
 
@@ -1288,7 +1308,7 @@ impl Player {
             }
         }
         if let Some(lin) = self.linear_queue.lock().as_mut() {
-            lin.extend(added);
+            lin.push_back(added, s.queue.len());
         }
     }
 
@@ -1301,10 +1321,8 @@ impl Player {
         }
         let mut s = self.state.lock();
         if s.shuffle {
-            *self.linear_queue.lock() = Some(queue.clone());
-            let mut q = queue;
-            let mut i = index;
-            Self::shuffle_queue_view(&mut q, &mut i);
+            let (q, i, l) = Self::shuffled(queue, index);
+            *self.linear_queue.lock() = Some(l);
             s.queue = q;
             s.index = i;
         } else {
@@ -1321,11 +1339,25 @@ impl Player {
         if keep >= s.queue.len() {
             return;
         }
+        let full = s.queue.len();
         s.queue.truncate(keep);
-        let ids: std::collections::HashSet<String> =
-            s.queue.iter().map(|t| t.id.clone()).collect();
         if let Some(lin) = self.linear_queue.lock().as_mut() {
-            lin.retain(|t| ids.contains(&t.id));
+            if lin.map.len() == full {
+                // Keep exactly the entries still queued, in linear order.
+                let mut kept: Vec<usize> = lin.map[..keep].to_vec();
+                kept.sort_unstable();
+                let tracks = kept.iter().map(|&i| lin.tracks[i].clone()).collect();
+                lin.map = lin.map[..keep]
+                    .iter()
+                    .map(|m| kept.binary_search(m).unwrap_or(0))
+                    .collect();
+                lin.tracks = tracks;
+            } else {
+                let ids: std::collections::HashSet<String> =
+                    s.queue.iter().map(|t| t.id.clone()).collect();
+                lin.tracks.retain(|t| ids.contains(&t.id));
+                lin.map = lin.match_map(&s.queue);
+            }
         }
     }
 
@@ -1337,6 +1369,7 @@ impl Player {
             return;
         }
         if i < s.queue.len() {
+            let full = s.queue.len();
             let removed_id = s.queue[i].id.clone();
             s.queue.remove(i);
             if s.index > i {
@@ -1346,7 +1379,17 @@ impl Player {
                 s.index = s.queue.len() - 1;
             }
             if let Some(lin) = self.linear_queue.lock().as_mut() {
-                lin.retain(|t| t.id != removed_id);
+                if lin.map.len() == full && lin.map[i] < lin.tracks.len() {
+                    // Only that copy: the same song may be queued again.
+                    let li = lin.map.remove(i);
+                    lin.tracks.remove(li);
+                    for m in lin.map.iter_mut().filter(|m| **m > li) {
+                        *m -= 1;
+                    }
+                } else {
+                    lin.tracks.retain(|t| t.id != removed_id);
+                    lin.map = lin.match_map(&s.queue);
+                }
             }
         }
     }
@@ -1382,8 +1425,15 @@ impl Player {
         if from >= s.queue.len() || to >= s.queue.len() || from == to {
             return;
         }
+        let full = s.queue.len();
         let t = s.queue.remove(from);
         s.queue.insert(to, t);
+        if let Some(lin) = self.linear_queue.lock().as_mut() {
+            if lin.map.len() == full {
+                let m = lin.map.remove(from);
+                lin.map.insert(to, m);
+            }
+        }
         if s.index == from {
             s.index = to;
         } else if from < s.index && to >= s.index {
@@ -2057,6 +2107,79 @@ fn prepare_transition(
 
 
 
+/// The queue in its original order while shuffle is on, plus where each
+/// entry of the shuffled queue came from. Positions, not ids: the same song
+/// can be queued more than once.
+#[derive(Clone, Debug, Default)]
+struct Linear {
+    tracks: Vec<Track>,
+    /// `map[i]`: index in `tracks` of shuffled entry `i`. Stale (and ignored)
+    /// when its length differs from the shuffled queue's.
+    map: Vec<usize>,
+}
+
+impl Linear {
+    /// Linear position of shuffled entry `index` (song `id`).
+    fn linear_index(&self, queue: &[Track], index: usize, id: Option<&str>) -> usize {
+        if self.map.len() == queue.len() {
+            if let Some(&li) = self.map.get(index) {
+                if self.tracks.get(li).is_some_and(|t| id.is_none_or(|id| t.id == id)) {
+                    return li;
+                }
+            }
+        }
+        nearest_copy(&self.tracks, index, id)
+    }
+
+    /// Best-effort map for a shuffled `queue` whose origin is unknown: each
+    /// entry takes the first unused linear copy of its song.
+    fn match_map(&self, queue: &[Track]) -> Vec<usize> {
+        let mut used = vec![false; self.tracks.len()];
+        let mut map = Vec::with_capacity(queue.len());
+        for t in queue {
+            let Some(li) = (0..self.tracks.len()).find(|&i| !used[i] && self.tracks[i].id == t.id) else {
+                return Vec::new();
+            };
+            used[li] = true;
+            map.push(li);
+        }
+        map
+    }
+
+    /// Tracks added to the end of both orders; `queue_len` is the shuffled
+    /// queue's length after adding them.
+    fn push_back(&mut self, tracks: Vec<Track>, queue_len: usize) {
+        let start = self.tracks.len();
+        let n = tracks.len();
+        let valid = self.map.len() + n == queue_len;
+        self.tracks.extend(tracks);
+        if valid {
+            self.map.extend(start..start + n);
+        }
+    }
+}
+
+fn same_ids(a: &[Track], b: &[Track]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.id == y.id)
+}
+
+/// `index` if `queue[index]` is song `id`, else the copy of `id` closest to
+/// it (or `index` clamped when the song isn't there).
+pub(crate) fn nearest_copy(queue: &[Track], index: usize, id: Option<&str>) -> usize {
+    let index = index.min(queue.len().saturating_sub(1));
+    let Some(id) = id else { return index };
+    if queue.get(index).is_some_and(|t| t.id == id) {
+        return index;
+    }
+    queue
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.id == id)
+        .min_by_key(|(i, _)| i.abs_diff(index))
+        .map(|(i, _)| i)
+        .unwrap_or(index)
+}
+
 #[cfg(test)]
 mod crossfade_tests {
     use super::*;
@@ -2406,5 +2529,61 @@ mod dj_render {
             );
             wav(&out_dir.join(name), sr, ch as u16, &pcm);
         }
+    }
+}
+
+#[cfg(test)]
+mod shuffle_dup_tests {
+    use super::*;
+
+    /// Same song id "a" three times; titles tell the copies apart.
+    fn q() -> Vec<Track> {
+        [("a", "a1"), ("b", "b"), ("a", "a2"), ("c", "c"), ("a", "a3"), ("d", "d")]
+            .iter()
+            .map(|(id, title)| Track { id: id.to_string(), title: title.to_string(), ..Default::default() })
+            .collect()
+    }
+
+    fn current(p: &Player) -> (usize, String) {
+        let (queue, i) = p.queue_and_index();
+        (i, queue[i].title.clone())
+    }
+
+    #[test]
+    fn shuffle_off_returns_to_the_copy_that_was_playing() {
+        for start in [0, 2, 4] {
+            let p = Player::start();
+            let queue = q();
+            p.prepare(queue[start].clone(), queue.clone(), start, 0.0, false);
+            p.set_shuffle(true);
+            assert_eq!(current(&p).0, 0);
+            p.set_shuffle(false);
+            assert_eq!(current(&p), (start, queue[start].title.clone()));
+        }
+    }
+
+    #[test]
+    fn map_survives_queue_edits_while_shuffled() {
+        let p = Player::start();
+        let queue = q();
+        p.prepare(queue[4].clone(), queue, 4, 0.0, false);
+        p.set_shuffle(true);
+        // Drop one other copy of "a" from Up next, add songs, move one.
+        let (sq, _) = p.queue_and_index();
+        let other_a = sq.iter().enumerate().skip(1).find(|(_, t)| t.id == "a").map(|(i, _)| i).unwrap();
+        let gone = sq[other_a].title.clone();
+        p.remove_at(other_a);
+        p.insert_next(vec![Track { id: "x".into(), title: "x".into(), ..Default::default() }]);
+        p.append(vec![Track { id: "a".into(), title: "a4".into(), ..Default::default() }]);
+        p.move_item(1, 3);
+        p.set_shuffle(false);
+        let (lin, i) = p.queue_and_index();
+        let titles: Vec<&str> = lin.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(lin[i].title, "a3", "{titles:?}");
+        assert!(!titles.contains(&gone.as_str()), "{titles:?}");
+        // "x" was queued right after the playing copy; "a4" at the end.
+        assert_eq!(titles[i + 1], "x", "{titles:?}");
+        assert_eq!(*titles.last().unwrap(), "a4");
+        assert_eq!(titles.len(), 7);
     }
 }

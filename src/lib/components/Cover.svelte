@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { sizedCover, srcsetFor, bannerSrcset, ytThumb, localCover } from '../cover';
+  import { sizedCover, srcsetFor, bannerSrcset, ytThumb, localCover, lowerYtThumb } from '../cover';
   import { off } from '../offline.svelte';
 
   let {
@@ -80,21 +80,18 @@
       broken = true;
       return;
     }
+    // Video thumbs: not every video has hq720 - step down the i.ytimg ladder
+    // (hq720 -> mqdefault -> hqdefault) before the original URL, which is
+    // usually the letterboxed hqdefault.
+    const lower = lowerYtThumb(shown);
+    if (lower) {
+      fallback = lower;
+      return;
+    }
     // Rewritten size failed - try the original URL from the API.
     if (!useOrig && !fallback && src && shown !== src) {
       useOrig = true;
       return;
-    }
-    // Some videos have no hq/maxres - step down the i.ytimg quality ladder.
-    const ytimg = fallback || src;
-    if (ytimg?.includes('i.ytimg.com')) {
-      const lower = ytimg
-        .replace(/\/(maxresdefault|hq720|sddefault|hqdefault)\.jpg/, '/mqdefault.jpg')
-        .replace(/\/mqdefault\.jpg/, '/default.jpg');
-      if (lower !== shown) {
-        fallback = lower;
-        return;
-      }
     }
     // CDN / mixart 404 - public video thumb still loads without cookies.
     if (videoId && /^[\w-]{11}$/.test(videoId)) {

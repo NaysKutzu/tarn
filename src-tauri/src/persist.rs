@@ -139,16 +139,14 @@ pub fn collect(app: &App, win: Option<&tauri::WebviewWindow>) -> SavedSession {
     for t in &mut queue {
         t.ensure_cover();
     }
+    let mut offset = 0;
     if queue.len() > MAX_QUEUE {
         let start = snap.index.saturating_sub(MAX_QUEUE / 2);
         let end = (start + MAX_QUEUE).min(queue.len());
         queue = queue[start..end].to_vec();
+        offset = start;
     }
-    let index = snap
-        .track
-        .as_ref()
-        .and_then(|t| queue.iter().position(|x| x.id == t.id))
-        .unwrap_or(snap.index.min(queue.len().saturating_sub(1)));
+    let index = saved_index(&queue, snap.index.saturating_sub(offset), snap.track.as_ref().map(|t| t.id.as_str()));
     SavedSession {
         queue,
         index,
@@ -161,6 +159,14 @@ pub fn collect(app: &App, win: Option<&tauri::WebviewWindow>) -> SavedSession {
         scroll: ui.scroll,
         window: win.and_then(read_geom),
     }
+}
+
+/// Where the current song sits in the saved queue. The player's own index
+/// wins: a song can be in the queue more than once, and looking it up by id
+/// would resume at its first copy. The id only corrects an index that has
+/// drifted off the song (then the copy nearest to it is taken).
+fn saved_index(queue: &[Track], index: usize, id: Option<&str>) -> usize {
+    crate::player::nearest_copy(queue, index, id)
 }
 
 pub fn save(handle: &AppHandle) {
@@ -190,5 +196,30 @@ pub fn apply_player_prefs(app: &App, sess: &SavedSession) {
         let dur = track.duration.map(|d| d as f64).unwrap_or(0.0);
         let pos = if dur > 1.0 { pos.min(dur - 0.4).max(0.0) } else { pos };
         app.player.prepare(track, sess.queue.clone(), idx, pos, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn q(ids: &[&str]) -> Vec<Track> {
+        ids.iter().map(|id| Track { id: id.to_string(), ..Default::default() }).collect()
+    }
+
+    #[test]
+    fn duplicate_song_keeps_its_own_spot() {
+        let queue = q(&["a", "b", "a", "c"]);
+        assert_eq!(saved_index(&queue, 2, Some("a")), 2);
+        assert_eq!(saved_index(&queue, 0, Some("a")), 0);
+    }
+
+    #[test]
+    fn drifted_index_takes_nearest_copy() {
+        let queue = q(&["a", "b", "c", "a", "d"]);
+        assert_eq!(saved_index(&queue, 4, Some("a")), 3);
+        assert_eq!(saved_index(&queue, 1, Some("a")), 0);
+        assert_eq!(saved_index(&queue, 9, Some("zz")), 4);
+        assert_eq!(saved_index(&[], 3, Some("a")), 0);
     }
 }

@@ -41,8 +41,16 @@ const MAX_BYTES: u64 = 160 * 1024 * 1024;
 /// Keep the cache around this size / count.
 const KEEP_BYTES: u64 = 600 * 1024 * 1024;
 const KEEP_FILES: usize = 24;
-/// Largest slice returned for an open-ended Range request.
-const SLICE: u64 = 4 * 1024 * 1024;
+/// Largest slice returned for an open-ended Range request (`bytes=N-`).
+/// WebKitGTK's media source ignores Content-Range: it takes the file size to
+/// be N + Content-Length and signals EOS when the body ends, so a short slice
+/// there stops the video a few MB after every seek (and the drift correction
+/// seeks constantly). Linux gets the rest of the file instead.
+const SLICE: u64 = if cfg!(target_os = "linux") {
+    u64::MAX
+} else {
+    4 * 1024 * 1024
+};
 
 type Pair = Option<(String, Vec<VideoSeg>)>;
 
@@ -236,7 +244,7 @@ fn parse_range(h: &str, len: u64) -> Option<(u64, u64)> {
     } else {
         let start: u64 = a.parse().ok()?;
         let end = if b.is_empty() {
-            (start + SLICE - 1).min(len - 1)
+            start.saturating_add(SLICE - 1).min(len - 1)
         } else {
             b.parse::<u64>().ok()?.min(len - 1)
         };
@@ -303,6 +311,9 @@ mod tests {
         assert_eq!(parse_range("bytes=900-", 1000), Some((900, 999)));
         assert_eq!(parse_range("bytes=-100", 1000), Some((900, 999)));
         assert_eq!(parse_range("bytes=0-5000", 1000), Some((0, 999)));
+        #[cfg(target_os = "linux")]
+        assert_eq!(parse_range("bytes=100-", 1000), Some((100, 999)));
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(parse_range("bytes=0-", 10 * SLICE), Some((0, SLICE - 1)));
         assert_eq!(parse_range("bytes=1000-", 1000), None);
         assert_eq!(parse_range("items=0-1", 1000), None);
@@ -317,3 +328,4 @@ mod tests {
         assert!(!valid_name("short.mp4"));
     }
 }
+

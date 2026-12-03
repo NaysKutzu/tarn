@@ -209,7 +209,12 @@ impl InnerTube {
                 }),
             )
             .await?;
-        Ok(parse_counterpart(&v, video_id))
+        if let Some(pair) = parse_counterpart(&v, video_id) {
+            return Ok(Some(pair));
+        }
+        // A music video or upload with no audio-only twin is its own video:
+        // the queue often has these marked as songs (is_video false).
+        Ok(plays_as_video(&v, video_id).then(|| (video_id.to_string(), Vec::new())))
     }
 
     /// Tracks of an auto mix / radio playlist (RDTMAK..., RDMM..., RDCLAK...).
@@ -584,6 +589,35 @@ impl InnerTube {
         )
         .await?;
         Ok(())
+    }
+
+    /// Visibility of a playlist this account owns: "PUBLIC", "UNLISTED" or
+    /// "PRIVATE". None when the account can't edit it (or isn't signed in).
+    pub async fn playlist_privacy(&self, bare: &str) -> Result<Option<String>> {
+        if self.cookie.is_none() {
+            return Ok(None);
+        }
+        let v = self.browse(&format!("VL{bare}"), None).await?;
+        Ok(edit_header_privacy(&v))
+    }
+
+    pub async fn playlist_set_privacy(&self, playlist_id: &str, privacy: &str) -> Result<()> {
+        if !matches!(privacy, "PUBLIC" | "UNLISTED" | "PRIVATE") {
+            return Err(anyhow!("playlist privacy: unknown value {privacy}"));
+        }
+        let v = self
+            .post(
+                "browse/edit_playlist",
+                json!({
+                    "playlistId": playlist_id,
+                    "actions": [{ "action": "ACTION_SET_PLAYLIST_PRIVACY", "playlistPrivacy": privacy }]
+                }),
+            )
+            .await?;
+        match v["status"].as_str() {
+            None | Some("STATUS_SUCCEEDED") => Ok(()),
+            Some(st) => Err(anyhow!("playlist privacy: {st}")),
+        }
     }
 
     pub async fn playlist_rename(&self, playlist_id: &str, title: &str) -> Result<()> {
@@ -1440,6 +1474,40 @@ fn parse_counterpart(v: &Value, video_id: &str) -> Option<(String, Vec<crate::bg
         }
     });
     found
+}
+
+/// True when `next` says `video_id` itself is a video (official video, user
+/// upload, ...) rather than an audio-only song or a podcast episode.
+fn plays_as_video(v: &Value, video_id: &str) -> bool {
+    let mut kind: Option<String> = None;
+    walk(v, &mut |key, val| {
+        if kind.is_some() || key != "playlistPanelVideoRenderer" || val["videoId"].as_str() != Some(video_id) {
+            return;
+        }
+        kind = val
+            .pointer("/navigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs/watchEndpointMusicConfig/musicVideoType")
+            .and_then(|x| x.as_str())
+            .map(str::to_string);
+    });
+    matches!(
+        kind.as_deref(),
+        Some(k) if k.starts_with("MUSIC_VIDEO_TYPE_") && k != "MUSIC_VIDEO_TYPE_ATV" && k != "MUSIC_VIDEO_TYPE_PODCAST_EPISODE"
+    )
+}
+
+/// Privacy from the owner's edit header of a playlist browse; only an
+/// editable (owned) playlist has one.
+fn edit_header_privacy(v: &Value) -> Option<String> {
+    let mut out = None;
+    walk(v, &mut |key, val| {
+        if out.is_none() && key == "musicPlaylistEditHeaderRenderer" {
+            out = val["privacy"]
+                .as_str()
+                .filter(|p| matches!(*p, "PUBLIC" | "UNLISTED" | "PRIVATE"))
+                .map(str::to_string);
+        }
+    });
+    out
 }
 
 fn walk<F: FnMut(&str, &Value)>(v: &Value, f: &mut F) {

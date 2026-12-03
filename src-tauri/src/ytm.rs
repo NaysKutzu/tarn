@@ -1321,6 +1321,16 @@ impl Ytm {
             .await
     }
 
+    pub async fn playlist_privacy(&self, playlist_id: &str) -> Result<Option<String>> {
+        let bare = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+        self.it().playlist_privacy(bare).await
+    }
+
+    pub async fn playlist_set_privacy(&self, playlist_id: &str, privacy: &str) -> Result<()> {
+        let bare = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+        self.it().playlist_set_privacy(bare, privacy).await
+    }
+
     pub async fn playlist_rename(&self, playlist_id: &str, title: &str) -> Result<()> {
         self.it().playlist_rename(playlist_id, title).await
     }

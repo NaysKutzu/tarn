@@ -1,6 +1,7 @@
 <script lang="ts">
   import { t as tr, setLocale, localeOptions } from './lib/i18n.svelte';
   import Stats from './lib/components/Stats.svelte';
+  import PrivacyMenu from './lib/components/PrivacyMenu.svelte';
   import SmartPlaylists from './lib/components/SmartPlaylists.svelte';
   import PhoneRemote from './lib/components/PhoneRemote.svelte';
   import RemoteQuick from './lib/components/RemoteQuick.svelte';
@@ -13,7 +14,7 @@
   import { cubicOut } from 'svelte/easing';
   import { listen } from '@tauri-apps/api/event';
   import { getCurrentWindow } from '@tauri-apps/api/window';
-  import { api } from './lib/api';
+  import { api, type PlaylistPrivacy } from './lib/api';
   import type {
     ArtistPage, AuthStatus, Collection, Explore, GenrePage, Home, Library,
     Lyrics, PlayerState, PlaylistCard, Related, SearchResults, Settings as SettingsT,
@@ -1191,6 +1192,35 @@
   }
   // A newer open (or leaving the page) makes the slower, older load drop its result.
   let playlistSeq = 0;
+  /** Visibility of the open playlist, only set when this account owns it. */
+  let plPrivacy = $state<{ id: string; value: PlaylistPrivacy; busy: boolean } | null>(null);
+  const bareId = (id: string) => id.replace(/^VL/, '');
+
+  function loadPrivacy(id: string, seq: number) {
+    plPrivacy = null;
+    const bare = bareId(id);
+    if (!auth.signed_in || off.offline || bare === 'LM' || bare === 'SE' || bare.startsWith('RD')) return;
+    api.playlistPrivacy(bare)
+      .then((v) => { if (v && seq === playlistSeq) plPrivacy = { id: bare, value: v, busy: false }; })
+      .catch(() => {});
+  }
+
+  async function setPlaylistPrivacy(v: PlaylistPrivacy) {
+    const p = plPrivacy;
+    if (!p || p.busy) return;
+    const was = p.value;
+    plPrivacy = { ...p, value: v, busy: true };
+    try {
+      await api.playlistSetPrivacy(p.id, v);
+      const label = v === 'PUBLIC' ? tr('Public') : v === 'UNLISTED' ? tr('Unlisted') : tr('Private');
+      toast(tr('Playlist is now {v}', { v: label.toLowerCase() }), 'info', 2400);
+    } catch (e) {
+      if (plPrivacy?.id === p.id) plPrivacy = { ...plPrivacy, value: was };
+      fail(e, "Couldn't change who can see this playlist");
+    } finally {
+      if (plPrivacy?.id === p.id) plPrivacy = { ...plPrivacy, busy: false };
+    }
+  }
   const HEAD_TRACKS = 100;
   // Playlists already opened: painted at once next time (like Liked), then
   // refreshed. Whole lists live in memory; the first batch also survives a
@@ -1221,6 +1251,7 @@
     if (id.startsWith('pending:')) { collection = null; return; }
     const seq = ++playlistSeq;
     const stale = () => seq !== playlistSeq;
+    loadPrivacy(id, seq);
     const token = beginPageLoad();
     collection = null;
     try {
@@ -3520,6 +3551,9 @@
                   <button class="btn ghost" type="button" onclick={() => api.exportReveal(exp?.dir).catch((e) => fail(e, "Couldn't open the folder"))}>
                     {tr('Open MP3 folder')}
                   </button>
+                {/if}
+                {#if plPrivacy && !off.offline && collection.kind === 'playlist' && bareId(collection.playlist_id || collection.id) === plPrivacy.id}
+                  <PrivacyMenu value={plPrivacy.value} busy={plPrivacy.busy} onchange={setPlaylistPrivacy} />
                 {/if}
                 {#if auth.signed_in && !off.offline}
                   <button class="btn ghost {collection.saved ? 'on' : ''}" type="button" onclick={async () => { if (needAccount('save')) return; const c0 = collection!; const s = !c0.saved; collection = { ...c0, saved: s }; try { await api.librarySave(c0.playlist_id || c0.id, s); loadLibrary({ retries: 0 }); } catch (e) { if (collection?.id === c0.id) collection = { ...collection!, saved: !s }; fail(e, "Couldn't save this", 'save'); } }}>

@@ -2,6 +2,9 @@
   import { t as tr } from '../i18n.svelte';
   import type { Track } from '../types';
   import Cover from './Cover.svelte';
+  import Wrapped from './Wrapped.svelte';
+  import Hi from './Hi.svelte';
+  import { PlayIcon } from '../icons';
   import { api } from '../api';
   import {
     summarize, rangeStart, fmtListen, RANGE_LABELS,
@@ -51,6 +54,7 @@
   let listens = $state<Listen[] | null>(null);
   let error = $state('');
   let confirmClear = $state(false);
+  let wrappedOpen = $state(false);
   /** Real YTM artist portraits keyed by channel/browse id (not album art). */
   let artistCovers = $state<Record<string, string>>(readCoverCache());
   let coverGen = 0;
@@ -159,6 +163,10 @@
     return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   }
 
+  const wrappedTitle = $derived(
+    range === 'year' ? tr('Your {year} Wrapped', { year: new Date().getFullYear() }) : tr('Your Wrapped'),
+  );
+
   function streakLabel(longest: number, current: number): string {
     if (current > 1) return `${longest} · ${current} now`;
     return String(longest);
@@ -168,10 +176,17 @@
 <div class="stats">
   <div class="st-head">
     <h1 class="page-title">{tr('Your stats')}</h1>
-    <div class="st-ranges" role="tablist" aria-label={tr('Period')}>
-      {#each Object.entries(RANGE_LABELS) as [id, label]}
-        <button type="button" role="tab" aria-selected={range === id} class:on={range === id} onclick={() => (range = id as StatsRange)}>{tr(label)}</button>
-      {/each}
+    <div class="st-head-r">
+      <div class="st-ranges" role="tablist" aria-label={tr('Period')}>
+        {#each Object.entries(RANGE_LABELS) as [id, label]}
+          <button type="button" role="tab" aria-selected={range === id} class:on={range === id} onclick={() => (range = id as StatsRange)}>{tr(label)}</button>
+        {/each}
+      </div>
+      {#if s && s.plays > 0}
+        <button class="btn ghost sm" type="button" onclick={() => (wrappedOpen = true)}>
+          <Hi icon={PlayIcon} size={16} /> {wrappedTitle}
+        </button>
+      {/if}
     </div>
   </div>
 
@@ -315,6 +330,18 @@
     </div>
   {/if}
 
+  {#if wrappedOpen && s && s.plays > 0}
+    <Wrapped
+      {s}
+      title={wrappedTitle}
+      subtitle={tr(RANGE_LABELS[range])}
+      artistCover={artistCoverOf}
+      {onPlay}
+      onArtist={(id) => { wrappedOpen = false; onArtist(id); }}
+      onClose={() => (wrappedOpen = false)}
+    />
+  {/if}
+
   <p class="st-foot">
     {tr('Stored only on this device.')}
     <button class="st-link accent" type="button" onclick={clearAll}>{confirmClear ? tr('Click again to delete all history') : tr('Clear history')}</button>
@@ -337,6 +364,7 @@
     flex-wrap: wrap;
   }
   .st-head :global(.page-title) { margin: 0; }
+  .st-head-r { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
   .st-ranges {
     display: flex;

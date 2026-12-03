@@ -1918,6 +1918,32 @@ async fn playlist_remove(
 }
 
 #[tauri::command]
+async fn playlist_privacy(
+    app: State<'_, Arc<App>>,
+    playlist_id: String,
+) -> Result<Option<String>, String> {
+    if is_mock() {
+        return Ok(None);
+    }
+    app.ytm
+        .playlist_privacy(&playlist_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn playlist_set_privacy(
+    app: State<'_, Arc<App>>,
+    playlist_id: String,
+    privacy: String,
+) -> Result<(), String> {
+    app.ytm
+        .playlist_set_privacy(&playlist_id, &privacy)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn playlist_rename(
     app: State<'_, Arc<App>>,
     playlist_id: String,
@@ -2836,7 +2862,10 @@ pub fn run() {
             .plugin(tauri_plugin_process::init());
     }
     builder
-        .register_uri_scheme_protocol("tarnvideo", |_ctx, req| bgvideo::serve(&req))
+        // Off the main thread: a range can be the rest of a large file.
+        .register_asynchronous_uri_scheme_protocol("tarnvideo", |_ctx, req, responder| {
+            std::thread::spawn(move || responder.respond(bgvideo::serve(&req)));
+        })
         .register_uri_scheme_protocol("tarncover", |_ctx, req| {
             let name = req
                 .uri()
@@ -3061,6 +3090,8 @@ pub fn run() {
             playlists_containing,
             playlist_remove,
             playlist_rename,
+            playlist_privacy,
+            playlist_set_privacy,
             library_save,
             get_library,
             get_library_lite,

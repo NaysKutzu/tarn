@@ -1657,8 +1657,13 @@ html[data-glass='1'] .sug {
   inset: 0;
   border-radius: inherit;
 }
+/* Fill the square: with an auto height the img's height: 100% falls back to
+   the picture's own ratio, so a 16:9 video thumb sat in the middle with
+   empty bands above and below. */
 .now .cov .xf-layer.in {
   position: relative;
+  width: 100%;
+  height: 100%;
   opacity: 1;
 }
 .now .cov.xfading .xf-layer.out {

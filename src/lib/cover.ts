@@ -51,6 +51,8 @@ export function sizedCover(url: string | null | undefined, w: number, h?: number
   if (!url) return '';
   const width = Math.round(w);
   const height = Math.round(h ?? w);
+  const yt = ytVideoThumb(url, width);
+  if (yt) return yt;
   // Signed / special paths break if rewritten; mixart needs YTM cookies.
   if (
     url.includes('sqp=') ||
@@ -86,19 +88,35 @@ export function sizedCover(url: string | null | undefined, w: number, h?: number
     const th = Math.min(height, 544);
     return `${url.slice(0, i)}=w${tw}-h${th}-l90-rj`;
   }
-  if (url.includes('i.ytimg.com')) {
-    // maxresdefault 404s for many videos - prefer hq which almost always exists.
-    if (width >= 480) return swapYt(url, 'hqdefault');
-    if (width >= 320) return swapYt(url, 'mqdefault');
-  }
   return url;
 }
 
-function swapYt(url: string, name: string): string {
-  return url.replace(
-    /\/(default|mqdefault|hqdefault|sddefault|maxresdefault|hq720)\.jpg/,
-    `/${name}.jpg`,
-  );
+const YT_THUMB = /^https:\/\/i\.ytimg\.com\/vi\/([\w-]{11})\/(\w+)\.jpg(\?.*)?$/;
+
+/**
+ * Video thumbs: default / hqdefault / sddefault are 4:3 with the 16:9 frame
+ * letterboxed inside, so a square crop keeps the black bars. mqdefault
+ * (320x180, always there) and hq720 (1280x720) are the bare 16:9 frame;
+ * object-fit: cover then crops them cleanly. Cover.svelte steps hq720 down to
+ * mqdefault when a video has no HD thumb.
+ */
+function ytVideoThumb(url: string, width: number): string | null {
+  const m = YT_THUMB.exec(url);
+  if (!m) return null;
+  const [, id, name, query] = m;
+  // A signed 16:9 variant is already cropped the way YouTube wants it.
+  if (query && !/^(default|hqdefault|sddefault|\d)$/.test(name)) return url;
+  return `https://i.ytimg.com/vi/${id}/${width > 320 ? 'hq720' : 'mqdefault'}.jpg`;
+}
+
+/** Next i.ytimg thumb to try after `url` failed, or null at the bottom. */
+export function lowerYtThumb(url: string): string | null {
+  const m = YT_THUMB.exec(url);
+  if (!m) return null;
+  const [, id, name] = m;
+  if (name === 'mqdefault') return `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+  if (name === 'hqdefault' || name === 'default') return null;
+  return `https://i.ytimg.com/vi/${id}/mqdefault.jpg`;
 }
 
 /** srcset for a displayed CSS size in px - 1x, 2x, 3x. */

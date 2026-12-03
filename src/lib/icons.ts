@@ -139,3 +139,5 @@ export const PlayListSavedIcon = [
   ],
   ['path', { d: 'M14 18.2L16.6 20.8L22 15', stroke: 'currentColor', strokeLinecap: 'round', strokeLinejoin: 'round', strokeWidth: '1.5', key: '4' }],
 ] as const;
+export { SquareLock02Icon } from '@hugeicons/core-free-icons';
+export { ArrowDown01Icon } from '@hugeicons/core-free-icons';
