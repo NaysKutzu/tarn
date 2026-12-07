@@ -2236,6 +2236,9 @@ impl Ytm {
             if let Err(e) =
                 download_into(&stream, &body2, c, &rp, &id, &cookies_file, &quality, Some(players)).await
             {
+                if !id.is_empty() {
+                    failed_downloads().lock().unwrap().insert(id.clone(), Instant::now());
+                }
                 body2.fail(e.to_string());
             } else {
                 body2.finish();
@@ -2247,6 +2250,17 @@ impl Ytm {
     /// Resolve the stream and fully download it into the disk cache.
     pub async fn prefetch(&self, video_id: &str) {
         if self.cache.has_complete(video_id) || self.is_offline() {
+            return;
+        }
+        // A song whose download just failed every way is not retried in the
+        // background over and over (that hammering is what makes YouTube
+        // stricter); playing it on purpose still tries again.
+        if failed_downloads()
+            .lock()
+            .unwrap()
+            .get(video_id)
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(10 * 60))
+        {
             return;
         }
         if let Ok(stream) = self.stream(video_id).await {
@@ -2784,6 +2798,7 @@ async fn download_into(
     let mut same_client_hits = 0u32;
     let mut last_log = 0u64;
     let mut tried_oneshot = false;
+    let mut tried_ytdlp_file = false;
 
     loop {
         let offset = body.len() as u64;
@@ -2886,6 +2901,32 @@ async fn download_into(
                 ));
                 if stream.source == "innertube" && same_client_hits >= 2 {
                     block_innertube();
+                }
+                // URLs from every client keep getting 403 when we fetch them
+                // ourselves: let yt-dlp download the file (it sends exactly
+                // what YouTube expects for its URLs), then carry on from it.
+                if !tried_ytdlp_file && stale_tries >= 4 {
+                    tried_ytdlp_file = true;
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    match ytdlp_download(video_id, cookies_file, quality).await {
+                        Ok(bytes) => {
+                            let have = body.snapshot();
+                            if bytes.len() >= have.len() && bytes[..have.len()] == have[..] {
+                                body.set_content_len(bytes.len() as u64);
+                                body.append(&bytes[have.len()..]);
+                                crate::diag::log(format!(
+                                    "audio {video_id}: downloaded by yt-dlp ({} KiB)",
+                                    bytes.len() / 1024
+                                ));
+                                continue;
+                            }
+                            crate::diag::log(format!(
+                                "audio {video_id}: yt-dlp file doesn't match the {} KiB already played",
+                                have.len() / 1024
+                            ));
+                        }
+                        Err(e2) => crate::diag::log(format!("audio {video_id}: yt-dlp download: {e2}")),
+                    }
                 }
                 if stale_tries > 8 {
                     return Err(e);
@@ -3492,6 +3533,12 @@ fn gone_err(msg: &str) -> bool {
         || m.contains("no longer available")
 }
 
+fn failed_downloads() -> &'static std::sync::Mutex<std::collections::HashMap<String, Instant>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Instant>>> =
+        std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
 fn innertube_cooldown() -> &'static std::sync::Mutex<Option<Instant>> {
     static M: std::sync::OnceLock<std::sync::Mutex<Option<Instant>>> = std::sync::OnceLock::new();
     M.get_or_init(Default::default)
@@ -3539,6 +3586,67 @@ fn age_or_login_err(msg: &str) -> bool {
 fn format_unavailable_err(msg: &str) -> bool {
     let m = msg.to_ascii_lowercase();
     m.contains("requested format is not available") || m.contains("only images are available")
+}
+
+/// Have yt-dlp download the audio file itself (AAC/m4a for our decoder).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+async fn ytdlp_download(id: &str, cookies_file: &std::path::Path, quality: &str) -> Result<Vec<u8>> {
+    let bin = crate::ytdlp::ensure()
+        .await
+        .context("yt-dlp sidecar is not available")?;
+    let dir = std::env::temp_dir().join(format!("tarn-ytdlp-{id}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let fmt = match quality {
+        "low" => "worstaudio[ext=m4a]/139/140",
+        _ => "140/bestaudio[ext=m4a]",
+    };
+    let mut cmd = Command::new(&bin);
+    crate::ytdlp::silence_tokio(&mut cmd);
+    cmd.arg("--no-warnings")
+        .arg("--no-playlist")
+        .arg("--no-progress")
+        .arg("--no-part")
+        .arg("-f")
+        .arg(fmt)
+        .arg("-o")
+        .arg(dir.join("a.%(ext)s"));
+    if let Some(rt) = crate::ytdlp::js_runtime_arg() {
+        cmd.arg("--js-runtimes").arg(rt);
+    }
+    if cookies_file.exists() {
+        cmd.arg("--cookies").arg(cookies_file);
+    }
+    cmd.arg("--").arg(format!("https://www.youtube.com/watch?v={id}"));
+    let out = tokio::time::timeout(
+        Duration::from_secs(180),
+        cmd.stdout(Stdio::null()).stderr(Stdio::piped()).output(),
+    )
+    .await
+    .map_err(|_| anyhow!("yt-dlp download timed out"))??;
+    let file = std::fs::read_dir(&dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p.is_file());
+    let res = match (out.status.success(), file) {
+        (true, Some(path)) => {
+            let bytes = std::fs::read(&path)?;
+            if looks_like_audio(&bytes) {
+                Ok(bytes)
+            } else {
+                Err(anyhow!("yt-dlp file is not playable audio"))
+            }
+        }
+        _ => {
+            let err = String::from_utf8_lossy(&out.stderr);
+            Err(anyhow!(
+                "{}",
+                err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("yt-dlp failed")
+            ))
+        }
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    res
 }
 
 async fn ytdlp_stream(
