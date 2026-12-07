@@ -1923,7 +1923,10 @@ impl Ytm {
         // VISIONOS (no PO token, unobfuscated AAC) and ANDROID go first
         // alongside rustypipe iOS/TV. yt-dlp starts after 1.5s only if
         // nobody has a URL yet - and is cancelled the moment one does.
-        let skip_it = skip_has("visionos") && skip_has("android");
+        // Also skipped for a while after its URLs kept getting 403 on
+        // download: they resolve fine but can't be fetched, which used to
+        // win every race and loop until "Can't play this track".
+        let skip_it = (skip_has("visionos") && skip_has("android")) || innertube_blocked();
         let skip_yd = skip_has("yt-dlp");
         let players = &self.players;
         let id1 = id.clone();
@@ -2877,10 +2880,13 @@ async fn download_into(
                 // resetting made this an infinite log flood.
                 stale_tries += 1;
                 same_client_hits += 1;
-                eprintln!(
-                    "audio chunk {}-{}: {e}; re-resolving from byte {offset} ({stale_tries})",
-                    offset, end
-                );
+                crate::diag::log(format!(
+                    "audio {video_id} {} bytes {offset}-{end}: {e} ({stale_tries})",
+                    stream.label()
+                ));
+                if stream.source == "innertube" && same_client_hits >= 2 {
+                    block_innertube();
+                }
                 if stale_tries > 8 {
                     return Err(e);
                 }
@@ -2991,7 +2997,7 @@ async fn reresolve_from(
     let want = current.itag();
     // Prefer a fresh VISIONOS/ANDROID URL - these complete a full file
     // in one request and do not need a PO token today.
-    if let Some(hub) = players {
+    if let Some(hub) = players.filter(|_| !(skip_same && current.source == "innertube") && !innertube_blocked()) {
         match hub.race(video_id).await {
             Ok(s) if itag_ok(want, s.itag()) || want.is_none() => {
                 eprintln!(
@@ -3062,7 +3068,7 @@ async fn reresolve_from(
                     want
                 );
             }
-            Err(e) => eprintln!("audio: yt-dlp re-resolve: {e}"),
+            Err(e) => crate::diag::log(format!("audio {video_id}: yt-dlp re-resolve: {e}")),
         }
     }
     // Last resort: every remaining rustypipe client.
@@ -3083,7 +3089,7 @@ async fn reresolve_from(
             s.itag(),
             want
         ),
-        Err(e) => eprintln!("audio: rustypipe re-resolve: {e}"),
+        Err(e) => crate::diag::log(format!("audio {video_id}: rustypipe re-resolve: {e}")),
     }
     Err(anyhow!("no fresh stream with itag {want:?}"))
 }
@@ -3484,6 +3490,27 @@ fn gone_err(msg: &str) -> bool {
         || m.contains("account associated with this video has been terminated")
         || m.contains("video is private")
         || m.contains("no longer available")
+}
+
+fn innertube_cooldown() -> &'static std::sync::Mutex<Option<Instant>> {
+    static M: std::sync::OnceLock<std::sync::Mutex<Option<Instant>>> = std::sync::OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+/// VISIONOS / ANDROID URLs are being refused on download right now.
+fn innertube_blocked() -> bool {
+    innertube_cooldown()
+        .lock()
+        .unwrap()
+        .is_some_and(|t| t.elapsed() < Duration::from_secs(20 * 60))
+}
+
+fn block_innertube() {
+    let mut g = innertube_cooldown().lock().unwrap();
+    if !g.is_some_and(|t| t.elapsed() < Duration::from_secs(20 * 60)) {
+        crate::diag::log("innertube: its URLs keep getting 403 on download - using yt-dlp / rustypipe for 20 min");
+    }
+    *g = Some(Instant::now());
 }
 
 fn unavailable() -> &'static std::sync::Mutex<std::collections::HashMap<String, Instant>> {

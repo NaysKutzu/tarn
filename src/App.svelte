@@ -667,11 +667,25 @@
           homeBoot = true;
         }
         if (a.signed_in) {
-          loadLibrary({ retries: was ? 2 : 4 });
+          const libDone = loadLibrary({ retries: was ? 2 : 4 });
           loadHome();
           if (view.id === 'explore') loadExplore();
-          for (const t of localLikes()) {
-            api.like(t.id, 'like').catch(() => {});
+          // Push likes made while signed out - once per session, and only
+          // the ones the account doesn't have yet. This used to re-like every
+          // locally known song on every auth event (thousands of requests).
+          if (!likesPushed) {
+            likesPushed = true;
+            void Promise.resolve(libDone).finally(() => {
+              const have = new Set((library?.liked ?? []).map((t) => t.id));
+              if (!library?.liked?.length) return; // unknown: don't guess
+              const missing = localLikes().filter((t) => !have.has(t.id)).slice(0, 50);
+              (async () => {
+                for (const t of missing) {
+                  await api.like(t.id, 'like').catch(() => {});
+                  await new Promise((r) => setTimeout(r, 250));
+                }
+              })();
+            });
           }
         } else if (was) {
           library = null;
@@ -1658,6 +1672,8 @@
 
   // Rating the user just chose that the server hasn't confirmed yet.
   let pendingRating: { id: string; liked: boolean; disliked: boolean } | null = null;
+  /** Signed-out likes already pushed to the account this session. */
+  let likesPushed = false;
   const likeSeq = new Map<string, number>();
 
   let homeRefreshTimer: ReturnType<typeof setTimeout> | undefined;
