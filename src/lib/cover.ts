@@ -109,6 +109,17 @@ function ytVideoThumb(url: string, width: number): string | null {
   return `https://i.ytimg.com/vi/${id}/${width > 320 ? 'hq720' : 'mqdefault'}.jpg`;
 }
 
+/**
+ * i.ytimg answers a missing thumb (hq720 / maxres on videos without an HD
+ * frame) with HTTP 404 *and* its grey 120x90 "no thumbnail" image. The webview
+ * paints that body and fires `load`, not `error`, so check the size.
+ */
+export function isYtPlaceholder(el: HTMLImageElement): boolean {
+  const u = el.currentSrc || el.src || '';
+  return u.includes('i.ytimg.com/') && el.naturalWidth === 120 && el.naturalHeight === 90
+    && !/\/default\.jpg/.test(u);
+}
+
 /** Next i.ytimg thumb to try after `url` failed, or null at the bottom. */
 export function lowerYtThumb(url: string): string | null {
   const m = YT_THUMB.exec(url);

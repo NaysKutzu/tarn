@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { sizedCover, srcsetFor, bannerSrcset, ytThumb, localCover, lowerYtThumb } from '../cover';
+  import { sizedCover, srcsetFor, bannerSrcset, ytThumb, localCover, lowerYtThumb, isYtPlaceholder } from '../cover';
   import { off } from '../offline.svelte';
 
   let {
@@ -68,7 +68,9 @@
     const el = imgEl;
     if (!el) return;
     void tick().then(() => {
-      if (imgEl === el && el.complete && el.naturalWidth > 0) ready = true;
+      if (imgEl !== el || !el.complete || el.naturalWidth <= 0) return;
+      if (isYtPlaceholder(el)) onErr();
+      else ready = true;
     });
   });
 
@@ -83,7 +85,8 @@
     // Video thumbs: not every video has hq720 - step down the i.ytimg ladder
     // (hq720 -> mqdefault -> hqdefault) before the original URL, which is
     // usually the letterboxed hqdefault.
-    const lower = lowerYtThumb(shown);
+    // currentSrc: with a srcset the browser may have picked hq720 while `shown` is mqdefault.
+    const lower = lowerYtThumb(imgEl?.currentSrc || shown);
     if (lower) {
       fallback = lower;
       return;
@@ -126,7 +129,11 @@
     draggable="false"
     loading={eager ? 'eager' : 'lazy'}
     decoding="async"
-    onload={() => { ready = true; }}
+    onload={(e) => {
+      // YouTube's grey "no thumbnail" image arrives as a successful load.
+      if (isYtPlaceholder(e.currentTarget as HTMLImageElement)) onErr();
+      else ready = true;
+    }}
     onerror={onErr}
   />
 {:else}

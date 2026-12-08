@@ -16,6 +16,7 @@ mod login;
 mod mix;
 mod transition;
 mod stats;
+mod smart;
 mod jumplist;
 mod analysis;
 mod lrclib;
@@ -142,6 +143,7 @@ impl App {
     fn new() -> anyhow::Result<Self> {
         let store = SessionStore::new()?;
         let settings = load_settings(store.data_dir());
+        smart::init(store.data_dir());
         let ytm = std::sync::Arc::new(Ytm::new()?);
         ytm.apply_settings(&settings);
         ytm.set_offline(settings.offline_mode);
@@ -1296,25 +1298,59 @@ async fn restore_playback(app: &App) {
 }
 
 /// Similar tracks for when the queue runs out (autoplay).
-async fn fetch_autoplay_more(ytm: &crate::ytm::Ytm, seed_id: &str) -> Vec<Track> {
+/// More songs for autoplay. Mixes the running radio, the seed's related
+/// songs and sometimes a radio of another song you played lately, then drops
+/// what's already queued or heard recently (see `smart`).
+async fn fetch_autoplay_more(
+    ytm: &crate::ytm::Ytm,
+    player: &crate::player::Player,
+    seed_id: &str,
+) -> Vec<Track> {
     if seed_id.is_empty() {
         return Vec::new();
     }
+    const BATCH: usize = 25;
+    let (queue, index) = player.queue_and_index();
+    let seed_track = queue
+        .get(index)
+        .filter(|t| t.id == seed_id)
+        .or_else(|| queue.iter().find(|t| t.id == seed_id))
+        .cloned();
+    let mut pool: Vec<Track> = Vec::new();
     match ytm.radio_continue().await {
-        Ok(m) if !m.is_empty() => return m,
-        Ok(_) => {}
+        Ok(m) => pool.extend(m),
         Err(e) => eprintln!("autoplay radio_continue: {e}"),
     }
-    match ytm.radio(seed_id).await {
-        Ok(m) if !m.is_empty() => return m,
-        Ok(_) => {}
-        Err(e) => eprintln!("autoplay radio: {e}"),
+    let fresh = |pool: &[Track]| smart::pick_autoplay(pool.to_vec(), &queue, BATCH).len();
+    // Same radio for too long, or it ran dry: branch out from another song
+    // you listened to (still your taste, different neighbourhood).
+    let reseed = fresh(&pool) < 10 || rand::random::<f32>() < 0.35;
+    if reseed {
+        let alt = seed_track.as_ref().and_then(smart::alt_seed);
+        let radio_seed = alt.as_deref().unwrap_or(seed_id);
+        match ytm.radio(radio_seed).await {
+            Ok(m) => {
+                diag::log(format!("autoplay: re-seeded radio from {radio_seed}"));
+                pool.extend(m);
+            }
+            Err(e) => eprintln!("autoplay radio: {e}"),
+        }
     }
-    match ytm.related(seed_id).await {
-        Ok(r) if !r.tracks.is_empty() => r.tracks,
-        Ok(_) => Vec::new(),
+    if fresh(&pool) < 15 {
+        match ytm.related(seed_id).await {
+            Ok(r) => pool.extend(r.tracks),
+            Err(e) => eprintln!("autoplay related: {e}"),
+        }
+    }
+    let picked = smart::pick_autoplay(pool, &queue, BATCH);
+    if !picked.is_empty() {
+        return picked;
+    }
+    // Last resort: the plain radio of the seed.
+    match ytm.radio(seed_id).await {
+        Ok(m) => smart::pick_autoplay(m, &queue, BATCH),
         Err(e) => {
-            eprintln!("autoplay related: {e}");
+            eprintln!("autoplay radio: {e}");
             Vec::new()
         }
     }
@@ -1361,7 +1397,7 @@ fn prefetch_ahead(app: &App, queue: &[Track], index: usize) {
         }
         // Grow the queue before the last song ends so Up next / blend see it.
         if remaining < 3 && player.snapshot().autoplay {
-            let more = fetch_autoplay_more(&ytm, &seed).await;
+            let more = fetch_autoplay_more(&ytm, &player, &seed).await;
             if !more.is_empty() && player.snapshot().autoplay {
                 player.append_unique(more.clone());
                 for t in more.iter().take(3) {
@@ -1784,7 +1820,7 @@ pub(crate) async fn advance(app: &App, user: bool) -> Result<(), String> {
             let Some(id) = id else {
                 return Ok(());
             };
-            let more = fetch_autoplay_more(&app.ytm, &id).await;
+            let more = fetch_autoplay_more(&app.ytm, &app.player, &id).await;
             if more.is_empty() {
                 eprintln!("autoplay: no similar tracks for {id}");
                 *app.pending_toast.lock() = Some("Couldn't find more to play".into());
@@ -2642,7 +2678,7 @@ fn ensure_autoplay_buffer(app: &Arc<App>) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let more = fetch_autoplay_more(&app.ytm, &seed).await;
+        let more = fetch_autoplay_more(&app.ytm, &app.player, &seed).await;
         if !more.is_empty() && app.player.snapshot().autoplay {
             let n = more.len();
             app.player.append_unique(more.clone());
@@ -2755,6 +2791,7 @@ fn emit_loop(handle: AppHandle, app: Arc<App>) {
             let mut st = app.player.snapshot();
             app.stats.tick(&st);
             if let Some(t) = st.track.as_ref() {
+                smart::note(t);
                 if app.recent.note(t) {
                     let list = app.recent.list();
                     std::thread::spawn(move || jumplist::publish(&list));

@@ -1,7 +1,7 @@
 <script lang="ts">
   import Cover from './Cover.svelte';
   import Hi from './Hi.svelte';
-  import { sizedCover, localCover } from '../cover';
+  import { sizedCover, localCover, lowerYtThumb, isYtPlaceholder } from '../cover';
   import { off } from '../offline.svelte';
   import { ThumbsUpIcon, Bookmark02Icon } from '../icons';
 
@@ -100,6 +100,12 @@
           const el = e.currentTarget as HTMLImageElement;
           const local = localCover(src);
           if (el.src !== local) el.src = local;
+        }}
+        onload={(e) => {
+          const el = e.currentTarget as HTMLImageElement;
+          if (!isYtPlaceholder(el)) return;
+          const lower = lowerYtThumb(el.src);
+          if (lower && el.src !== lower) el.src = lower;
         }}
         {alt}
         referrerpolicy="no-referrer"

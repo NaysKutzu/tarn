@@ -289,6 +289,9 @@ impl Player {
         let cur = (*index).min(queue.len() - 1);
         let mut rest: Vec<usize> = (0..queue.len()).filter(|&i| i != cur).collect();
         rest.shuffle(&mut rand::thread_rng());
+        // Smart shuffle: artists spread out, recently heard songs last.
+        let prev = crate::smart::artist_key(&queue[cur]);
+        let rest = crate::smart::spread_order(queue, rest, Some(&prev));
         let order: Vec<usize> = std::iter::once(cur).chain(rest).collect();
         *queue = order.iter().map(|&i| queue[i].clone()).collect();
         *index = 0;
