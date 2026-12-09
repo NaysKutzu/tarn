@@ -156,6 +156,25 @@ jobs:
         shell: bash
         run: node .github/stamp-release-version.mjs "${{ needs.version.outputs.build }}"
 
+      # rquickjs-sys generates its bindings with bindgen on Windows ARM64,
+      # which needs libclang.
+      - name: libclang for bindgen (ARM64)
+        if: matrix.rust_target == 'aarch64-pc-windows-msvc'
+        shell: pwsh
+        run: |
+          $dirs = @("C:\Program Files\LLVM\bin", "C:\LLVM\bin")
+          $found = $dirs | Where-Object { Test-Path (Join-Path $_ "libclang.dll") } | Select-Object -First 1
+          if (-not $found) {
+            $v = "19.1.7"
+            $exe = "$env:RUNNER_TEMP\llvm.exe"
+            Invoke-WebRequest "https://github.com/llvm/llvm-project/releases/download/llvmorg-$v/LLVM-$v-woa64.exe" -OutFile $exe
+            Start-Process $exe -ArgumentList "/S", "/D=C:\LLVM" -Wait
+            $found = "C:\LLVM\bin"
+          }
+          if (-not (Test-Path (Join-Path $found "libclang.dll"))) { throw "libclang.dll not found" }
+          "LIBCLANG_PATH=$found" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "LIBCLANG_PATH=$found"
+
       - name: Build Tarn (Windows)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}

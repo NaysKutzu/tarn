@@ -107,6 +107,10 @@ strip = true
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 rquickjs-sys = { version = "0.9", features = ["bindgen"] }
 
+# Same for Windows on ARM (Snapdragon): no prebuilt bindings either.
+[target.'cfg(all(windows, target_arch = "aarch64"))'.dependencies]
+rquickjs-sys = { version = "0.9", features = ["bindgen"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 
