@@ -73,8 +73,6 @@ jobs:
           Desktop packages for this build are attached below as each platform finishes building.
 
           Tarn is self-contained - you do not need to install ffmpeg, yt-dlp, or any other extra tools.
-
-          Updater: `latest.json` lands on this release when every desktop platform is done (also via `/releases/latest/download/latest.json` after publish).
           EOF
           )"
           # Strip YAML-block indentation from the heredoc body.
@@ -98,6 +96,12 @@ jobs:
             rust_target: x86_64-pc-windows-msvc
             platform_key: windows-x86_64
             artifact_name: windows-x64
+          # Native ARM64 runner: Snapdragon / Surface Pro X etc. get their own
+          # setup.exe + MSI (and updater entry windows-aarch64).
+          - runner: windows-11-arm
+            rust_target: aarch64-pc-windows-msvc
+            platform_key: windows-aarch64
+            artifact_name: windows-arm64
     runs-on: ${{ matrix.runner }}
     env:
       VITE_TARN_BUILD: ${{ needs.version.outputs.build }}
@@ -195,9 +199,7 @@ jobs:
           files=(
             "$BUNDLE"/nsis/*.exe
             "$BUNDLE"/nsis/*.nsis.zip
-            "$BUNDLE"/nsis/*.sig
             "$BUNDLE"/msi/*.msi
-            "$BUNDLE"/msi/*.sig
           )
           if [ ${#files[@]} -eq 0 ]; then
             echo "No Windows packages found under $BUNDLE"
@@ -351,12 +353,9 @@ jobs:
           shopt -s nullglob
           files=(
             src-tauri/target/release/bundle/deb/*.deb
-            src-tauri/target/release/bundle/deb/*.sig
             src-tauri/target/release/bundle/rpm/*.rpm
-            src-tauri/target/release/bundle/rpm/*.sig
             src-tauri/target/release/bundle/appimage/*.AppImage
             src-tauri/target/release/bundle/appimage/*.AppImage.tar.gz
-            src-tauri/target/release/bundle/appimage/*.sig
           )
           if [ ${#files[@]} -eq 0 ]; then
             echo "No Linux packages found"
@@ -505,7 +504,6 @@ jobs:
           files=(
             "$BUNDLE"/dmg/*.dmg
             "$BUNDLE"/macos/*.app.tar.gz
-            "$BUNDLE"/macos/*.sig
           )
           if [ ${#files[@]} -eq 0 ]; then
             echo "No macOS packages found under $BUNDLE"
@@ -561,7 +559,7 @@ jobs:
           find artifacts -type f \( \
             -name '*.exe' -o -name '*.msi' -o -name '*.nsis.zip' \
             -o -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.AppImage.tar.gz' \
-            -o -name '*.dmg' -o -name '*.app.tar.gz' -o -name '*.sig' \
+            -o -name '*.dmg' -o -name '*.app.tar.gz' \
           \) -exec cp -n {} release-gh/ \;
           cp artifacts/latest.json release-gh/latest.json
           echo "GH assets:"
@@ -588,8 +586,6 @@ jobs:
           Desktop packages for this build are attached below.
 
           Tarn is self-contained - you do not need to install ffmpeg, yt-dlp, or any other extra tools.
-
-          Updater: `latest.json` on this release (also via `/releases/latest/download/latest.json`).
           EOF
           )"
           NOTES="$(printf '%s\n' "$NOTES" | sed 's/^          //')"

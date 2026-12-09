@@ -17,6 +17,7 @@ mod mix;
 mod transition;
 mod stats;
 mod smart;
+mod account_cache;
 mod jumplist;
 mod analysis;
 mod lrclib;
@@ -162,7 +163,19 @@ impl App {
                 store: Some("mock".into()),
             }
         } else {
-            AuthStatus::default()
+            // Signed in last time: show the account right away (name, photo,
+            // cached playlists) instead of "Sign in" until the keyring read and
+            // cookie restore finish. restore_session corrects it if the stored
+            // session turns out to be gone.
+            match account_cache::load(store.data_dir()) {
+                Some(account) => AuthStatus {
+                    signed_in: true,
+                    mock: false,
+                    account: Some(account),
+                    store: None,
+                },
+                None => AuthStatus::default(),
+            }
         };
         let player = Player::start();
         player.set_autoplay(settings.autoplay);
@@ -479,14 +492,17 @@ async fn restore_session(app: &App, handle: &AppHandle) {
                 // Cold start: account_menu often flakes (network / SAPISIDHASH
                 // race). Retry a few times before deciding.
                 let mut account = None;
+                // Network errors at boot say nothing about the session; only a
+                // real "guest" answer from YouTube may sign us out.
+                let mut said_guest = false;
                 for attempt in 0..3u32 {
-                    account = app
-                        .ytm
-                        .account()
-                        .await
-                        .ok()
-                        .flatten()
-                        .filter(|a| !crate::innertube::account_name_is_guest(&a.name));
+                    match app.ytm.account().await {
+                        Ok(Some(a)) if !crate::innertube::account_name_is_guest(&a.name) => {
+                            account = Some(a);
+                        }
+                        Ok(_) => said_guest = true,
+                        Err(e) => crate::diag::log(format!("restore session: account check failed: {e}")),
+                    }
                     if account.is_some() {
                         break;
                     }
@@ -497,7 +513,7 @@ async fn restore_session(app: &App, handle: &AppHandle) {
                         .await;
                     }
                 }
-                if account.is_none() && !complete {
+                if account.is_none() && !complete && said_guest {
                     // Google-only jar → guest "Settings" menu. Safe to drop.
                     eprintln!("restore session: incomplete cookies; clearing");
                     crate::diag::log("restore session: incomplete session — clearing");
@@ -515,7 +531,10 @@ async fn restore_session(app: &App, handle: &AppHandle) {
                     let mut a = app.auth.lock();
                     a.signed_in = true;
                     a.mock = false;
-                    a.account = account;
+                    // Flaky verify: keep the cached name/photo, not "Signed in".
+                    if account.is_some() {
+                        a.account = account;
+                    }
                     a.store = Some(store_label.into());
                 }
                 return;
@@ -523,6 +542,13 @@ async fn restore_session(app: &App, handle: &AppHandle) {
         }
         Ok(None) => {}
         Err(e) => eprintln!("session load: {e}"),
+    }
+    // Nothing usable stored: undo the "signed in last time" guess from App::new.
+    {
+        let mut a = app.auth.lock();
+        if a.signed_in && a.store.is_none() && !a.mock {
+            *a = AuthStatus::default();
+        }
     }
     app.session_ready
         .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2743,6 +2769,7 @@ fn emit_loop(handle: AppHandle, app: Arc<App>) {
         // The queue can be thousands of tracks: send it when it changes (and
         // now and then, to resync), not with every 200 ms position update.
         let mut last_queue_sig: Option<u64> = None;
+        let mut last_account_key = String::from("\u{0}");
         let mut last_queue_sent = std::time::Instant::now();
         loop {
             // Keep a steady 200 ms tick even during audio crossfade. A 50 ms
@@ -2790,6 +2817,24 @@ fn emit_loop(handle: AppHandle, app: Arc<App>) {
             }
             let mut st = app.player.snapshot();
             app.stats.tick(&st);
+            // Keep the on-disk account in step (sign-in, sign-out, name fill).
+            if app.session_ready.load(std::sync::atomic::Ordering::Relaxed) {
+                let a = app.auth.lock().clone();
+                let key = if a.mock {
+                    None
+                } else if a.signed_in {
+                    a.account.as_ref().map(|x| format!("{}|{:?}|{:?}", x.name, x.photo, x.handle))
+                } else {
+                    Some(String::new())
+                };
+                if let Some(key) = key {
+                    if key != last_account_key {
+                        last_account_key = key;
+                        let acc = if a.signed_in { a.account.as_ref() } else { None };
+                        account_cache::store(app.store.data_dir(), acc);
+                    }
+                }
+            }
             if let Some(t) = st.track.as_ref() {
                 smart::note(t);
                 if app.recent.note(t) {
@@ -2967,6 +3012,14 @@ pub fn run() {
             let cold_play = launch_play.clone();
             tauri::async_runtime::spawn(async move {
                 restore_session(&app_restore, &handle_restore).await;
+                // The UI may have painted the cached account; tell it the
+                // stored session is gone.
+                if !app_restore.auth.lock().signed_in {
+                    let _ = handle_restore.emit(
+                        "auth",
+                        serde_json::json!({ "signed_in": false, "restored": true }),
+                    );
+                }
                 // Frontend often mounts before restore finishes and would keep
                 // signed_in=false forever without this - library/playlists stay empty
                 // until a manual reload.

@@ -3618,6 +3618,7 @@
         {/each}
 
       {:else if view.id === 'settings'}
+        <div class="set-wrap">
         <div class="set" bind:this={setEl}>
           <div class="set-head">
             <h1 class="page-title">{tr('Settings')}</h1>
@@ -4397,6 +4398,7 @@
             </div>
           </section>
           </div>
+        </div>
         </div>
       {/if}
     </div>
