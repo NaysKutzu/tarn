@@ -150,7 +150,8 @@ pub fn merge_set_cookie(header: &str, set_cookie: &str) -> String {
         return header.to_string();
     };
     let name = name.trim();
-    if name.is_empty() {
+    // An empty value is a deletion (Max-Age=0); never blank a live cookie.
+    if name.is_empty() || nv.split_once('=').is_some_and(|(_, v)| v.trim().is_empty()) {
         return header.to_string();
     }
     let mut parts: Vec<String> = Vec::new();

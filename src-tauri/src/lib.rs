@@ -489,6 +489,11 @@ async fn restore_session(app: &App, handle: &AppHandle) {
                 // Unblock Home / library waiters before the slow account fetch.
                 app.session_ready
                     .store(true, std::sync::atomic::Ordering::SeqCst);
+                // Refresh PSIDTS first: a jar left unrotated since the last
+                // run is what makes Google answer as signed out.
+                if let Err(e) = app.ytm.rotate_cookies().await {
+                    crate::diag::log(format!("restore session: {e}"));
+                }
                 // Cold start: account_menu often flakes (network / SAPISIDHASH
                 // race). Retry a few times before deciding.
                 let mut account = None;
@@ -2775,7 +2780,7 @@ fn emit_loop(handle: AppHandle, app: Arc<App>) {
             // Keep a steady 200 ms tick even during audio crossfade. A 50 ms
             // emit storm was thrashing WebView2 (dual-layer morph + tray).
             std::thread::sleep(std::time::Duration::from_millis(200));
-            if let Some(header) = app.ytm.harvest_cookies() {
+            if let Some(header) = app.ytm.take_rotated_header() {
                 if let Err(e) = app.store.save(&header) {
                     eprintln!("session persist (rotated cookies): {e}");
                 }
@@ -3010,6 +3015,19 @@ pub fn run() {
             let app_restore = app.clone();
             let handle_restore = handle.clone();
             let cold_play = launch_play.clone();
+            // Keep Google's short-lived PSIDTS fresh like a browser does, or
+            // the session goes "signed out" after a while on some accounts.
+            let app_rotate = app.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(9 * 60)).await;
+                    if app_rotate.auth.lock().signed_in && !is_mock() {
+                        if let Err(e) = app_rotate.ytm.rotate_cookies().await {
+                            crate::diag::log(format!("rotate cookies: {e}"));
+                        }
+                    }
+                }
+            });
             tauri::async_runtime::spawn(async move {
                 restore_session(&app_restore, &handle_restore).await;
                 // The UI may have painted the cached account; tell it the
