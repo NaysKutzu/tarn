@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t as tr, setLocale, localeOptions } from './lib/i18n.svelte';
   import Stats from './lib/components/Stats.svelte';
-  import SmartPlaylists from './lib/components/SmartPlaylists.svelte';
+  import AccountMenu from './lib/components/AccountMenu.svelte';
   import PhoneRemote from './lib/components/PhoneRemote.svelte';
   import RemoteQuick from './lib/components/RemoteQuick.svelte';
   import ListenTogether from './lib/components/ListenTogether.svelte';
@@ -69,7 +69,7 @@
   import { fail, authPrompt, toast } from './lib/toast';
   import { friendlyError, isAuthError } from './lib/errors';
   import { localLikes, isLocalLiked, setLocalLiked, localRecents, recordRecent, localSearchHistory, recordSearch, removeSearch, loadSidePanel, saveSidePanel, type SidePanelId } from './lib/local';
-  import {Home01Icon, Search01Icon, Compass01Icon, LibraryIcon, Settings02Icon, PlayIcon, PauseIcon, PreviousIcon, NextIcon, ShuffleIcon, RepeatIcon, RepeatOne01Icon, VolumeHighIcon, VolumeMute01Icon, FavouriteIcon, FavouriteFilledIcon, ThumbsDownIcon, Queue02Icon, Radio02Icon, Cancel01Icon, HistoryIcon, UserCircle02Icon, Logout03Icon, Login03Icon, MicVocalIcon, Bookmark02Icon, Notification01Icon, DiscordIcon, Globe02Icon, LanguageCircleIcon, Album02Icon, Playlist01Icon, MusicNote01Icon, SlidersHorizontalIcon, Download04Icon, ChartColumnIcon, Forward01Icon, WifiOff01Icon, CheckmarkCircle02Icon, Delete02Icon, MagicWand01Icon, PlayListAddIcon, Link01Icon, UserIcon, Add01Icon, ArrowRight01Icon, Share01Icon, MiniPlayerIcon, AudioWave01Icon, PaintBoardIcon, MoreHorizontalIcon, AutoMixIcon, PlayListSavedIcon, Tick02Icon, PencilEdit01Icon, ImageAdd01Icon, Copy01Icon, SquareLock02Icon, ArrowUp01Icon, ArrowDown01Icon} from './lib/icons';
+  import {Home01Icon, Search01Icon, Compass01Icon, LibraryIcon, Settings02Icon, PlayIcon, PauseIcon, PreviousIcon, NextIcon, ShuffleIcon, RepeatIcon, RepeatOne01Icon, VolumeHighIcon, VolumeMute01Icon, FavouriteIcon, FavouriteFilledIcon, ThumbsDownIcon, Queue02Icon, Radio02Icon, Cancel01Icon, HistoryIcon, UserCircle02Icon, Logout03Icon, Login03Icon, MicVocalIcon, Bookmark02Icon, Notification01Icon, DiscordIcon, Globe02Icon, LanguageCircleIcon, Album02Icon, Playlist01Icon, MusicNote01Icon, SlidersHorizontalIcon, Download04Icon, Forward01Icon, WifiOff01Icon, CheckmarkCircle02Icon, Delete02Icon, PlayListAddIcon, Link01Icon, UserIcon, Add01Icon, ArrowRight01Icon, Share01Icon, MiniPlayerIcon, AudioWave01Icon, PaintBoardIcon, MoreHorizontalIcon, AutoMixIcon, PlayListSavedIcon, Tick02Icon, PencilEdit01Icon, ImageAdd01Icon, Copy01Icon, SquareLock02Icon, ArrowUp01Icon, ArrowDown01Icon} from './lib/icons';
   import EditPlaylist from './lib/components/EditPlaylist.svelte';
   import { isPinned, togglePinned, withPinnedFirst } from './lib/pinnedPlaylists.svelte';
   import { customCover, setCustomCover, clearCustomCover, fileToCover, pickImage } from './lib/customCovers.svelte';
@@ -539,6 +539,7 @@
       try {
         const sess = await api.savedSession();
         if (sess?.search_q) searchQ = sess.search_q;
+        if (sess?.view && (sess.view.id as string) === 'smart') sess.view = { id: 'home' };
         if (sess?.view && sess.view.id) {
           await go(sess.view, { replace: true, scroll: sess.scroll ?? 0 });
           if (sess.view.id === 'search' && sess.search_q) {
@@ -2252,6 +2253,25 @@
     cover: string | null; covers: string[]; startDelete: boolean;
   };
   let editPl = $state<EditPl | null>(null);
+  /** YouTube Music-style account popover, anchored to the sidebar avatar. */
+  let acctMenu = $state<DOMRect | null>(null);
+
+  async function signOutNow() {
+    await api.signOut();
+    auth = { signed_in: false, mock: false, account: null, store: null };
+    library = null;
+    clearHomeCaches();
+    home = null;
+    explore = null;
+    if (view.id === 'home') loadHome();
+    if (view.id === 'explore') loadExplore();
+  }
+
+  function acctNavigate(id: 'stats' | 'history' | 'downloads' | 'settings' | 'library' | 'liked') {
+    if (id === 'liked') void go({ id: 'playlist', playlistId: 'LM' });
+    else void go({ id });
+  }
+
   /** Hero "⋯" menu on a playlist / album page. */
   let heroMenu = $state<{ x: number; y: number } | null>(null);
   /** The open playlist is this account's own (editable). */
@@ -3123,14 +3143,6 @@
         {#if dlBusy}<span class="nav-dot" title={tr('Downloading')}></span>{/if}
       </button>
     </nav>
-    <nav class="nav nav-sec">
-      <button class="nav-item {navOn('stats') ? 'on' : ''}" onclick={() => go({ id: 'stats' })} type="button">
-        <span class="ic"><Hi icon={ChartColumnIcon} size={18} /></span> {tr('Stats')}
-      </button>
-      <button class="nav-item {navOn('smart') ? 'on' : ''}" onclick={() => go({ id: 'smart' })} type="button">
-        <span class="ic"><Hi icon={MagicWand01Icon} size={18} /></span> {tr('Smart playlists')}
-      </button>
-    </nav>
     <div class="side-scroll">
       {#if auth.signed_in && !off.offline && !library?.playlists?.length && libLoading && !libPartial}
         <div class="side-head">
@@ -3164,7 +3176,8 @@
     <div class="side-foot">
       <div class="acct-row">
         {#if auth.signed_in}
-          <div class="acct">
+          <button class="acct {acctMenu ? 'on' : ''}" type="button" title={tr('Account')} aria-haspopup="menu" aria-expanded={!!acctMenu}
+            onclick={(e) => { acctMenu = acctMenu ? null : (e.currentTarget as HTMLElement).getBoundingClientRect(); }}>
             {#if auth.account?.photo}
               <Cover src={auth.account.photo} size={32} round class="av" alt="" />
             {:else}
@@ -3177,9 +3190,10 @@
               </div>
               {#if auth.account?.handle}<div class="hd">{auth.account.handle}</div>{/if}
             </div>
-          </div>
+          </button>
         {:else}
-          <button class="acct" type="button" onclick={() => api.openLogin()}>
+          <button class="acct {acctMenu ? 'on' : ''}" type="button" aria-haspopup="menu" aria-expanded={!!acctMenu}
+            onclick={(e) => { acctMenu = acctMenu ? null : (e.currentTarget as HTMLElement).getBoundingClientRect(); }}>
             <span class="av"><Hi icon={Login03Icon} size={20} /></span>
             <div class="nm">{tr('Sign in')}</div>
           </button>
@@ -3572,18 +3586,6 @@
           onArtist={(id) => go({ id: 'artist', artistId: id })}
           onAlbum={(id) => go({ id: 'album', albumId: id })}
           onEnable={() => { settings.listening_stats = true; api.setSettings(settings); }}
-        />
-
-      {:else if view.id === 'smart'}
-        <SmartPlaylists
-          liked={library?.liked ?? []}
-          currentId={player.track?.id}
-          playing={player.playing}
-          statsEnabled={settings.listening_stats}
-          onPlay={(tracks, i, shuffle) => { void playTracks(tracks, i).then(() => api.setShuffle(!!shuffle)); }}
-          onContext={(e, t) => contextTrack(e, t)}
-          onArtist={(id, n) => goArtist(id, n)}
-          onAlbum={(id) => go({ id: 'album', albumId: id })}
         />
 
       {:else if view.id === 'downloads'}
@@ -4696,7 +4698,7 @@
           {#if auth.signed_in}
             <div class="set-row">
               <span class="lb"><Hi icon={Logout03Icon} size={20} /> {auth.account?.name || 'Account'}</span>
-              <button class="btn ghost" type="button" onclick={async () => { await api.signOut(); auth = { signed_in: false, mock: false, account: null, store: null }; library = null; clearHomeCaches(); home = null; explore = null; if (view.id === 'home') loadHome(); if (view.id === 'explore') loadExplore(); }}>{tr('Sign out')}</button>
+              <button class="btn ghost" type="button" onclick={() => void signOutNow()}>{tr('Sign out')}</button>
             </div>
           {/if}
             </div>
@@ -5372,6 +5374,19 @@
     onClose={() => (editPl = null)}
     onSaved={(n) => afterPlaylistEdit(ep.id, n)}
     onDeleted={() => afterPlaylistDelete(ep.id)}
+  />
+{/if}
+{#if acctMenu}
+  <AccountMenu
+    anchor={acctMenu}
+    signedIn={auth.signed_in}
+    name={auth.account?.name ?? null}
+    handle={auth.account?.handle ?? null}
+    photo={auth.account?.photo ?? null}
+    onClose={() => (acctMenu = null)}
+    onNavigate={acctNavigate}
+    onSignIn={() => api.openLogin()}
+    onSignOut={() => void signOutNow()}
   />
 {/if}
 {#if visMenu && plPrivacy}

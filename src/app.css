@@ -682,6 +682,7 @@ html[data-float='1'] .app.np-open .tb-fade {
   text-align: left;
 }
 .acct:hover { background: var(--bg-hover); }
+.acct.on { background: var(--bg-active); }
 .acct-set {
   flex: 0 0 36px;
   width: 36px;

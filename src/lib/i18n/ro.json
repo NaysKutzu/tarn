@@ -583,5 +583,10 @@
   "Unpin from sidebar": "Anulează fixarea din bara laterală",
   "Pin to top of sidebar": "Fixează sus în bara laterală",
   "Pinned to the top": "Fixat sus",
-  "Unpinned": "Nu mai e fixat"
+  "Unpinned": "Nu mai e fixat",
+  "Account": "Cont",
+  "Not signed in": "Neconectat",
+  "Sign in to sync your likes and playlists": "Conectează-te ca să-ți sincronizezi aprecierile și playlisturile",
+  "Sign in with Google": "Conectează-te cu Google",
+  "Liked Music": "Muzică apreciată"
 }
