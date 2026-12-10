@@ -31,8 +31,19 @@
 
   let el: HTMLDivElement | undefined = $state();
 
-  const left = $derived(Math.max(8, anchor.left));
-  const bottom = $derived(Math.max(8, window.innerHeight - anchor.top + 8));
+  const W = 280;
+  /** Anchor in the top half (title bar): open downward, right-aligned. Else open upward from the sidebar. */
+  const down = $derived(anchor.top < window.innerHeight / 2);
+  const left = $derived(
+    down
+      ? Math.max(8, Math.min(anchor.right - W, window.innerWidth - W - 8))
+      : Math.max(8, Math.min(anchor.left, window.innerWidth - W - 8)),
+  );
+  const pos = $derived(
+    down
+      ? `left:${left}px;top:${anchor.bottom + 8}px`
+      : `left:${left}px;bottom:${Math.max(8, window.innerHeight - anchor.top + 8)}px`,
+  );
 
   function pick(fn: () => void) {
     onClose();
@@ -56,7 +67,7 @@
   });
 </script>
 
-<div class="am" role="menu" tabindex="-1" bind:this={el} style="left:{left}px;bottom:{bottom}px">
+<div class="am" class:down role="menu" tabindex="-1" bind:this={el} style={pos}>
   <div class="am-head">
     {#if signedIn && photo}
       <Cover src={photo} size={44} round class="am-av" alt="" />
@@ -124,6 +135,14 @@
     animation: am-in 150ms var(--ease);
     transform-origin: bottom left;
     outline: none;
+  }
+  .am.down {
+    transform-origin: top right;
+    animation-name: am-in-down;
+  }
+  @keyframes am-in-down {
+    from { opacity: 0; transform: translateY(-6px) scale(0.98); }
+    to { opacity: 1; transform: none; }
   }
   :global(html[data-glass='1']) .am {
     background: color-mix(in srgb, var(--bg-elev) 90%, transparent);
