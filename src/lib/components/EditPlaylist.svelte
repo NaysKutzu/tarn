@@ -33,8 +33,12 @@
     onDeleted: () => void;
   } = $props();
 
+  // The form starts from the values the dialog opened with.
+  // svelte-ignore state_referenced_locally
   let title = $state(name);
+  // svelte-ignore state_referenced_locally
   let desc = $state(description ?? '');
+  // svelte-ignore state_referenced_locally
   let vis = $state<PlaylistPrivacy | null>(privacy);
   let busy = $state(false);
   let err = $state('');
