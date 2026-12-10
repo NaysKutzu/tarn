@@ -2813,7 +2813,7 @@
             bind:value={searchQ}
             recent={searchHist}
             onSeeAll={(q) => runSearch(q)}
-            onPlay={(t, queue) => playTracks(queue, Math.max(0, queue.findIndex((x) => x.id === t.id)))}
+            onPlay={(t, queue) => playSong(queue, Math.max(0, queue.findIndex((x) => x.id === t.id)))}
             onOpen={openItem}
             onContext={contextItem}
             onRemoveRecent={dropSearchHist}
