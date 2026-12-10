@@ -5124,3 +5124,7 @@ html.extreme ::selection { background: var(--accent); color: #000; }
   justify-content: center;
 }
 .tb-acct-av.ph { background: var(--bg-active); color: var(--text-2); }
+/* Both groups had margin-left:auto, which split the free space and parked the
+   avatar under the search bar. Actions take the push; window buttons follow. */
+.tb-actions + .tb-btns { margin-left: 0; }
+.tb-acct img { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; }
