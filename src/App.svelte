@@ -2149,7 +2149,7 @@
         },
       });
     }
-    if (online && auth.signed_in) {
+    if (online && auth.signed_in && !(k.kind === 'playlist' && isAccountList(k.id))) {
       const saved = inLibrary(k);
       if (saved) out.push({ label: k.kind === 'artist' ? tr('Already subscribed') : tr('Already saved'), icon: CheckmarkCircle02Icon, disabled: true });
       out.push({
@@ -2171,7 +2171,7 @@
     }
     sep();
     out.push({ label: tr('Open'), icon: ArrowRight01Icon, onclick: () => go(k.kind === 'artist' ? { id: 'artist', artistId: k.id } : k.kind === 'album' ? { id: 'album', albumId: k.id } : { id: 'playlist', playlistId: k.id }) });
-    if (online) out.push({ label: tr('Copy link'), icon: Link01Icon, onclick: () => copyLink({ [k.kind]: k.id }) });
+    if (online && !(k.kind === 'playlist' && isAccountList(k.id))) out.push({ label: tr('Copy link'), icon: Link01Icon, onclick: () => copyLink({ [k.kind]: k.id }) });
     return out;
   }
 
@@ -2317,9 +2317,15 @@
       out.push(...playlistManageEntries(pid, c.name, c.cover, colOwned));
     }
     sep();
-    if (online) out.push({ label: tr('Copy link'), icon: Link01Icon, onclick: () => copyLink({ [c.kind === 'album' ? 'album' : 'playlist']: c.playlist_id || c.id }) });
+    if (online && !(c.kind === 'playlist' && isAccountList(c.playlist_id || c.id))) out.push({ label: tr('Copy link'), icon: Link01Icon, onclick: () => copyLink({ [c.kind === 'album' ? 'album' : 'playlist']: c.playlist_id || c.id }) });
     if (out.length && 'sep' in out[out.length - 1]) out.pop();
     return out;
+  }
+
+  /** Your own account lists (Liked music, Episodes): always in the library, never saved/removed/copied. */
+  function isAccountList(id: string): boolean {
+    const b = bareId(id);
+    return b === 'LM' || b === 'SE';
   }
 
   /** Auto-made lists you can't edit: Liked, Episodes, mixes, Recaps. */
@@ -2501,7 +2507,7 @@
           children: targets.map((p): MenuEntry => ({ label: p.name, onclick: () => void addAllToPlaylist(p, id) })),
         });
       }
-      out.push({ label: tr('Make a copy'), icon: Copy01Icon, onclick: () => void copyPlaylist(id, name) });
+      if (!isAccountList(id)) out.push({ label: tr('Make a copy'), icon: Copy01Icon, onclick: () => void copyPlaylist(id, name) });
     }
     out.push({
       label: isPinned(id) ? tr('Unpin from sidebar') : tr('Pin to top of sidebar'), icon: Bookmark02Icon,
@@ -3820,10 +3826,12 @@
                 <h1>{collection.name}</h1>
               {/if}
               <div class="sub">
-                {collection.author || artistsLine(collection.artists)}
-                {#if collection.year} · {collection.year}{/if}
-                {#if collection.track_count} · {tr('{n} songs', { n: collection.track_count })}{/if}
-                {#if collection.tracks.length && totalLength(collection.tracks)} · {totalLength(collection.tracks)}{/if}
+                {[
+                  collection.author || artistsLine(collection.artists),
+                  collection.year,
+                  collection.track_count ? tr('{n} songs', { n: collection.track_count }) : '',
+                  collection.tracks.length ? totalLength(collection.tracks) : '',
+                ].filter((x) => x && String(x).trim()).join(' · ')}
                 {#if colOwned && plPrivacy && !off.offline}
                   <button class="vis-badge" type="button" disabled={plPrivacy.busy} title={tr('Who can see this playlist')}
                     onclick={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); visMenu = { x: r.left, y: r.bottom + 6 }; }}>
@@ -3837,7 +3845,7 @@
               <div class="hero-acts">
                 <button class="btn" type="button" onclick={() => playTracks(collection!.tracks, 0, collection!.cover)}><Hi icon={PlayIcon} size={18} /> {tr('Play')}</button>
                 <button class="btn ghost" type="button" onclick={async () => { await playTracks(collection!.tracks, 0, collection!.cover); api.setShuffle(true); }}><Hi icon={ShuffleIcon} size={18} /> {tr('Shuffle')}</button>
-                {#if auth.signed_in && !off.offline && !colOwned}
+                {#if auth.signed_in && !off.offline && !colOwned && !isAccountList(collection.playlist_id || collection.id)}
                   <button class="btn ghost icon {collection.saved ? 'on' : ''}" type="button"
                     title={collection.saved ? tr('Remove from library') : tr('Save to library')} aria-label={collection.saved ? tr('Remove from library') : tr('Save to library')}
                     onclick={toggleSaveCollection}>
