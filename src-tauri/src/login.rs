@@ -297,10 +297,12 @@ pub async fn refresh_from_profile(app: &AppHandle) -> Result<Option<String>> {
     {
         let dir = login_data_dir();
         if !dir.exists() {
+            diag::log("session refresh: no sign-in profile on disk (signed in before this build?) - sign in again once");
             return Ok(None);
         }
         // A sign-in in progress owns the profile.
         if app.get_webview_window(LOGIN_LABEL).is_some() {
+            diag::log("session refresh: skipped, sign-in window is open");
             return Ok(None);
         }
         if let Some(w) = app.get_webview_window(REFRESH_LABEL) {
@@ -318,19 +320,56 @@ pub async fn refresh_from_profile(app: &AppHandle) -> Result<Option<String>> {
             .data_directory(dir)
             .build()
             .map_err(|e| anyhow!("refresh webview: {e}"))?;
+        let started = std::time::Instant::now();
+        diag::log("session refresh: hidden profile window opened");
         // Give the page time to load and Chromium time to renew the bound
-        // cookies (it does so before sending requests that need them).
-        tokio::time::sleep(Duration::from_secs(15)).await;
-        let cookies = collect_cookies(&win);
+        // cookies (it does so before sending requests that need them). At
+        // least 8s, then until the jar is complete on music.youtube.com,
+        // at most 30s.
+        let mut cookies = Vec::new();
+        let mut host = String::from("?");
+        for i in 0..30u32 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            host = win
+                .url()
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.to_string()))
+                .unwrap_or_else(|| "?".into());
+            if i < 7 {
+                continue;
+            }
+            match collect_cookies(&win) {
+                Ok(c) => cookies = c,
+                Err(e) => {
+                    diag::log(format!("session refresh: cookies read failed: {e}"));
+                    continue;
+                }
+            }
+            if on_music_host(&win) && session_complete_from_cookies(&cookies) {
+                break;
+            }
+        }
         let _ = win.close();
-        let cookies = cookies?;
+        let secs = started.elapsed().as_secs();
+        if host.contains("accounts.google.com") {
+            // Google sent the profile to the sign-in page: the stored
+            // session itself is gone, only a new sign-in helps.
+            diag::log(format!(
+                "session refresh: profile landed on {host} after {secs}s - Google ended this session, sign in again"
+            ));
+            return Ok(None);
+        }
         if !session_complete_from_cookies(&cookies) {
             diag::log(format!(
-                "session refresh: profile has no complete session ({:?})",
+                "session refresh: profile has no complete session after {secs}s on {host} ({:?})",
                 cookie_names(&cookies)
             ));
             return Ok(None);
         }
+        diag::log(format!(
+            "session refresh: profile ok after {secs}s on {host} ({} cookies)",
+            cookies.len()
+        ));
         Ok(Some(to_header(&cookies)))
     }
 }

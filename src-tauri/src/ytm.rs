@@ -1302,6 +1302,12 @@ impl Ytm {
         let Some(header) = self.cookie.lock().unwrap().clone() else {
             return Ok(());
         };
+        // Device-bound jars always get 401 here; the sign-in webview
+        // refresher renews those instead.
+        if crate::auth::is_device_bound(&header) {
+            crate::auth::health::rotated("skipped (device-bound)");
+            return Ok(());
+        }
         let resp = self
             .http
             .post("https://accounts.google.com/RotateCookies")
@@ -1325,6 +1331,11 @@ impl Ytm {
                 .collect::<Vec<_>>()
                 .join(",")
         ));
+        crate::auth::health::rotated(&format!(
+            "HTTP {} ({} set-cookie)",
+            status.as_u16(),
+            set.len()
+        ));
         if !status.is_success() {
             return Err(anyhow!("RotateCookies: HTTP {status}"));
         }
@@ -1338,6 +1349,9 @@ impl Ytm {
     pub async fn account(&self) -> Result<Option<AccountInfo>> {
         let acc = self.it().account_menu().await?;
         if let Some(ref a) = acc {
+            if !innertube::account_name_is_guest(&a.name) {
+                crate::auth::health::account_ok();
+            }
             *self.page_id.lock().unwrap() = a.page_id.clone();
             crate::diag::log(format!(
                 "account: name={} handle={} page_id={}",
@@ -1347,6 +1361,9 @@ impl Ytm {
             ));
         } else {
             crate::diag::log("account: account_menu returned none");
+            if self.cookie.lock().unwrap().is_some() {
+                crate::auth::health::mark_stale("account_menu returned none");
+            }
         }
         Ok(acc)
     }

@@ -575,10 +575,18 @@ async fn restore_session(app: &App, handle: &AppHandle) {
 /// Copy renewed cookies out of the sign-in webview profile (see
 /// `login::refresh_from_profile`). True when a session was applied.
 async fn refresh_session_from_webview(app: &App, handle: &AppHandle) -> bool {
+    use crate::auth::health;
+    let before = app.ytm.cookie_header().unwrap_or_default();
     match login::refresh_from_profile(handle).await {
         Ok(Some(header)) => {
-            if app.ytm.cookie_header().as_deref() == Some(header.as_str()) {
-                crate::diag::log("session refresh: cookies unchanged");
+            let changed = crate::auth::changed_cookie_names(&before, &header);
+            crate::diag::log(format!(
+                "session refresh: device_bound={} changed={:?}",
+                crate::auth::is_device_bound(&header),
+                changed
+            ));
+            if changed.is_empty() {
+                health::refreshed(true, "unchanged");
                 return true;
             }
             if let Err(e) = app.store.save(&header) {
@@ -586,17 +594,20 @@ async fn refresh_session_from_webview(app: &App, handle: &AppHandle) -> bool {
             }
             if let Err(e) = app.ytm.set_cookie_header(Some(header)).await {
                 crate::diag::log(format!("session refresh: apply failed: {e}"));
+                health::refreshed(false, "apply failed");
                 return false;
             }
             crate::diag::log("session refresh: cookies renewed from sign-in profile");
+            health::refreshed(true, &format!("renewed {} cookies", changed.len()));
             true
         }
         Ok(None) => {
-            crate::diag::log("session refresh: no sign-in profile to refresh from");
+            health::refreshed(false, "no usable sign-in profile");
             false
         }
         Err(e) => {
             crate::diag::log(format!("session refresh: {e}"));
+            health::refreshed(false, "error");
             false
         }
     }
@@ -2301,6 +2312,23 @@ fn diagnostics(app: State<Arc<App>>) -> String {
         ready,
         complete,
     ));
+    out.push_str(&format!(
+        "device_bound={} {}
+
+",
+        cookie.as_deref().is_some_and(crate::auth::is_device_bound),
+        crate::auth::health::summary()
+    ));
+    let session_tail = crate::diag::session_log_tail(80);
+    if !session_tail.is_empty() {
+        out.push_str("session log (persistent, last 80):
+");
+        out.push_str(&session_tail);
+        out.push_str("
+
+this run:
+");
+    }
     out.push_str(&crate::diag::dump());
     out
 }
@@ -3059,29 +3087,52 @@ pub fn run() {
             let handle_restore = handle.clone();
             let cold_play = launch_play.clone();
             // Keep the session alive the way a browser does, or YouTube
-            // answers as signed out after a while on some accounts.
+            // answers as signed out after a while on some accounts. Every
+            // 8 minutes, and within ~30s of a 401 / empty account menu.
             let app_rotate = app.clone();
             let handle_rotate = handle.clone();
             tauri::async_runtime::spawn(async move {
+                use crate::auth::health;
+                const PERIOD: u64 = 8 * 60;
+                const STALE_RETRY: u64 = 60;
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(8 * 60)).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                     if !app_rotate.auth.lock().signed_in || is_mock() {
                         continue;
                     }
+                    let h = health::get();
+                    let since = health::now().saturating_sub(h.last_refresh_at);
+                    let due = h.last_refresh_at == 0 || since >= PERIOD;
+                    let urgent = h.stale && since >= STALE_RETRY;
+                    if !due && !urgent {
+                        continue;
+                    }
+                    crate::diag::log(format!(
+                        "session refresh: start ({})",
+                        if urgent { format!("stale: {}", h.stale_reason) } else { "periodic".into() }
+                    ));
                     refresh_session_from_webview(&app_rotate, &handle_rotate).await;
                     if let Err(e) = app_rotate.ytm.rotate_cookies().await {
                         crate::diag::log(format!("rotate cookies: {e}"));
                     }
-                    if app_rotate.auth.lock().account.is_none() {
-                        if let Some(acc) = app_rotate
-                            .ytm
-                            .account()
-                            .await
-                            .ok()
-                            .flatten()
-                            .filter(|a| !crate::innertube::account_name_is_guest(&a.name))
-                        {
-                            app_rotate.auth.lock().account = Some(acc);
+                    // Verify: account_menu marks the session ok or stale.
+                    let acc = app_rotate
+                        .ytm
+                        .account()
+                        .await
+                        .ok()
+                        .flatten()
+                        .filter(|a| !crate::innertube::account_name_is_guest(&a.name));
+                    crate::diag::log(format!(
+                        "session refresh: verify account={} | {}",
+                        if acc.is_some() { "ok" } else { "NONE" },
+                        health::summary()
+                    ));
+                    if let Some(acc) = acc {
+                        let had = app_rotate.auth.lock().account.is_some();
+                        app_rotate.auth.lock().account = Some(acc);
+                        if !had || urgent {
+                            // Let the UI reload library / playlists.
                             let _ = handle_rotate.emit(
                                 "auth",
                                 serde_json::json!({ "signed_in": true }),
