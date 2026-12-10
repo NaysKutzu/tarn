@@ -268,6 +268,73 @@ fn collect_cookies(window: &tauri::WebviewWindow) -> Result<Vec<CookieRec>> {
     Ok(out)
 }
 
+const REFRESH_LABEL: &str = "cookie-refresh";
+
+fn login_data_dir() -> std::path::PathBuf {
+    dirs::data_dir()
+        .or_else(dirs::cache_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("tarn")
+        .join("login-webview")
+}
+
+/// Fresh cookie header from the sign-in webview profile, or `None` when
+/// there is no usable profile.
+///
+/// Some Google accounts use device-bound sessions (`__Secure-*PSIDRTS`):
+/// the short-lived cookies can only be renewed by the browser that holds
+/// the signing key, i.e. the WebView2 profile the user signed in with. A
+/// copied jar sent from reqwest goes "signed out" once they lapse. Loading
+/// music.youtube.com in that profile (hidden) lets Chromium renew them,
+/// and we copy the result.
+pub async fn refresh_from_profile(app: &AppHandle) -> Result<Option<String>> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        return Ok(None);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let dir = login_data_dir();
+        if !dir.exists() {
+            return Ok(None);
+        }
+        // A sign-in in progress owns the profile.
+        if app.get_webview_window(LOGIN_LABEL).is_some() {
+            return Ok(None);
+        }
+        if let Some(w) = app.get_webview_window(REFRESH_LABEL) {
+            let _ = w.close();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        let url: url::Url = "https://music.youtube.com/"
+            .parse()
+            .map_err(|e| anyhow!("{e}"))?;
+        let win = WebviewWindowBuilder::new(app, REFRESH_LABEL, WebviewUrl::External(url))
+            .title("Tarn")
+            .inner_size(400.0, 300.0)
+            .visible(false)
+            .skip_taskbar(true)
+            .data_directory(dir)
+            .build()
+            .map_err(|e| anyhow!("refresh webview: {e}"))?;
+        // Give the page time to load and Chromium time to renew the bound
+        // cookies (it does so before sending requests that need them).
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        let cookies = collect_cookies(&win);
+        let _ = win.close();
+        let cookies = cookies?;
+        if !session_complete_from_cookies(&cookies) {
+            diag::log(format!(
+                "session refresh: profile has no complete session ({:?})",
+                cookie_names(&cookies)
+            ));
+            return Ok(None);
+        }
+        Ok(Some(to_header(&cookies)))
+    }
+}
+
 /// Names only - used by the TARN_TEST_COOKIE_EXTRACT path.
 pub async fn extract_public_cookie_names(app: AppHandle) -> Result<Vec<String>> {
     let url: url::Url = "https://music.youtube.com/"

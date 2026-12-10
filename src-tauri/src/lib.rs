@@ -518,6 +518,19 @@ async fn restore_session(app: &App, handle: &AppHandle) {
                         .await;
                     }
                 }
+                if account.is_none() && complete {
+                    // Device-bound sessions can only be renewed by the
+                    // sign-in webview profile; let it refresh, then retry.
+                    if refresh_session_from_webview(app, handle).await {
+                        account = app
+                            .ytm
+                            .account()
+                            .await
+                            .ok()
+                            .flatten()
+                            .filter(|a| !crate::innertube::account_name_is_guest(&a.name));
+                    }
+                }
                 if account.is_none() && !complete && said_guest {
                     // Google-only jar → guest "Settings" menu. Safe to drop.
                     eprintln!("restore session: incomplete cookies; clearing");
@@ -557,6 +570,36 @@ async fn restore_session(app: &App, handle: &AppHandle) {
     }
     app.session_ready
         .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Copy renewed cookies out of the sign-in webview profile (see
+/// `login::refresh_from_profile`). True when a session was applied.
+async fn refresh_session_from_webview(app: &App, handle: &AppHandle) -> bool {
+    match login::refresh_from_profile(handle).await {
+        Ok(Some(header)) => {
+            if app.ytm.cookie_header().as_deref() == Some(header.as_str()) {
+                crate::diag::log("session refresh: cookies unchanged");
+                return true;
+            }
+            if let Err(e) = app.store.save(&header) {
+                crate::diag::log(format!("session refresh: save failed: {e}"));
+            }
+            if let Err(e) = app.ytm.set_cookie_header(Some(header)).await {
+                crate::diag::log(format!("session refresh: apply failed: {e}"));
+                return false;
+            }
+            crate::diag::log("session refresh: cookies renewed from sign-in profile");
+            true
+        }
+        Ok(None) => {
+            crate::diag::log("session refresh: no sign-in profile to refresh from");
+            false
+        }
+        Err(e) => {
+            crate::diag::log(format!("session refresh: {e}"));
+            false
+        }
+    }
 }
 
 async fn wait_session_ready(app: &App) {
@@ -3015,15 +3058,34 @@ pub fn run() {
             let app_restore = app.clone();
             let handle_restore = handle.clone();
             let cold_play = launch_play.clone();
-            // Keep Google's short-lived PSIDTS fresh like a browser does, or
-            // the session goes "signed out" after a while on some accounts.
+            // Keep the session alive the way a browser does, or YouTube
+            // answers as signed out after a while on some accounts.
             let app_rotate = app.clone();
+            let handle_rotate = handle.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(9 * 60)).await;
-                    if app_rotate.auth.lock().signed_in && !is_mock() {
-                        if let Err(e) = app_rotate.ytm.rotate_cookies().await {
-                            crate::diag::log(format!("rotate cookies: {e}"));
+                    tokio::time::sleep(std::time::Duration::from_secs(8 * 60)).await;
+                    if !app_rotate.auth.lock().signed_in || is_mock() {
+                        continue;
+                    }
+                    refresh_session_from_webview(&app_rotate, &handle_rotate).await;
+                    if let Err(e) = app_rotate.ytm.rotate_cookies().await {
+                        crate::diag::log(format!("rotate cookies: {e}"));
+                    }
+                    if app_rotate.auth.lock().account.is_none() {
+                        if let Some(acc) = app_rotate
+                            .ytm
+                            .account()
+                            .await
+                            .ok()
+                            .flatten()
+                            .filter(|a| !crate::innertube::account_name_is_guest(&a.name))
+                        {
+                            app_rotate.auth.lock().account = Some(acc);
+                            let _ = handle_rotate.emit(
+                                "auth",
+                                serde_json::json!({ "signed_in": true }),
+                            );
                         }
                     }
                 }
