@@ -69,8 +69,9 @@
   import { fail, authPrompt, toast } from './lib/toast';
   import { friendlyError, isAuthError } from './lib/errors';
   import { localLikes, isLocalLiked, setLocalLiked, localRecents, recordRecent, localSearchHistory, recordSearch, removeSearch, loadSidePanel, saveSidePanel, type SidePanelId } from './lib/local';
-  import {Home01Icon, Search01Icon, Compass01Icon, LibraryIcon, Settings02Icon, PlayIcon, PauseIcon, PreviousIcon, NextIcon, ShuffleIcon, RepeatIcon, RepeatOne01Icon, VolumeHighIcon, VolumeMute01Icon, FavouriteIcon, FavouriteFilledIcon, ThumbsDownIcon, Queue02Icon, Radio02Icon, Cancel01Icon, HistoryIcon, UserCircle02Icon, Logout03Icon, Login03Icon, MicVocalIcon, Bookmark02Icon, Notification01Icon, DiscordIcon, Globe02Icon, LanguageCircleIcon, Album02Icon, Playlist01Icon, MusicNote01Icon, SlidersHorizontalIcon, Download04Icon, ChartColumnIcon, Forward01Icon, WifiOff01Icon, CheckmarkCircle02Icon, Delete02Icon, MagicWand01Icon, PlayListAddIcon, Link01Icon, UserIcon, Add01Icon, ArrowRight01Icon, Share01Icon, MiniPlayerIcon, AudioWave01Icon, PaintBoardIcon, MoreHorizontalIcon, AutoMixIcon, PlayListSavedIcon, Tick02Icon, PencilEdit01Icon, ImageAdd01Icon, Copy01Icon, SquareLock02Icon} from './lib/icons';
+  import {Home01Icon, Search01Icon, Compass01Icon, LibraryIcon, Settings02Icon, PlayIcon, PauseIcon, PreviousIcon, NextIcon, ShuffleIcon, RepeatIcon, RepeatOne01Icon, VolumeHighIcon, VolumeMute01Icon, FavouriteIcon, FavouriteFilledIcon, ThumbsDownIcon, Queue02Icon, Radio02Icon, Cancel01Icon, HistoryIcon, UserCircle02Icon, Logout03Icon, Login03Icon, MicVocalIcon, Bookmark02Icon, Notification01Icon, DiscordIcon, Globe02Icon, LanguageCircleIcon, Album02Icon, Playlist01Icon, MusicNote01Icon, SlidersHorizontalIcon, Download04Icon, ChartColumnIcon, Forward01Icon, WifiOff01Icon, CheckmarkCircle02Icon, Delete02Icon, MagicWand01Icon, PlayListAddIcon, Link01Icon, UserIcon, Add01Icon, ArrowRight01Icon, Share01Icon, MiniPlayerIcon, AudioWave01Icon, PaintBoardIcon, MoreHorizontalIcon, AutoMixIcon, PlayListSavedIcon, Tick02Icon, PencilEdit01Icon, ImageAdd01Icon, Copy01Icon, SquareLock02Icon, ArrowUp01Icon, ArrowDown01Icon} from './lib/icons';
   import EditPlaylist from './lib/components/EditPlaylist.svelte';
+  import { isPinned, togglePinned, withPinnedFirst } from './lib/pinnedPlaylists.svelte';
   import { customCover, setCustomCover, clearCustomCover, fileToCover, pickImage } from './lib/customCovers.svelte';
   import { applyTheme, applyTransparency, applyFloating, ACCENTS, hexRgb, type Theme } from './lib/theme';
 
@@ -197,7 +198,7 @@
   // Offline library: only what is on disk.
   let offSrcIds = $derived(new Set((off.status?.sources ?? []).map((s) => s.id)));
   let sidePlaylists = $derived(
-    off.offline ? fSide.filter((p) => offSrcIds.has(p.id)) : fSide,
+    withPinnedFirst(off.offline ? fSide.filter((p) => offSrcIds.has(p.id)) : fSide),
   );
   $effect(() => {
     void JSON.stringify(view);
@@ -2103,6 +2104,12 @@
               { label: tr('New playlist…'), onclick: () => addToPlaylist('', t.id) },
             ],
           });
+          if (colOwned && view.id === 'playlist' && collection?.tracks.some((x) => x.id === t.id)) {
+            const pid = collection.playlist_id || collection.id;
+            out.push({ label: tr('Move to top'), icon: ArrowUp01Icon, onclick: () => void moveInPlaylist(pid, t, true) });
+            out.push({ label: tr('Move to bottom'), icon: ArrowDown01Icon, onclick: () => void moveInPlaylist(pid, t, false) });
+            out.push({ label: tr('Remove from playlist'), icon: Delete02Icon, danger: true, onclick: () => void removeFromPlaylist(pid, t) });
+          }
         }
       }
       sep();
@@ -2301,6 +2308,12 @@
           children: [opt('PUBLIC', 'Public'), opt('UNLISTED', 'Unlisted'), opt('PRIVATE', 'Private')],
         });
       }
+      if (colOwned && online) {
+        const ids = c.tracks.map((t) => t.id).filter(Boolean);
+        if (new Set(ids).size < ids.length) {
+          out.push({ label: tr('Remove duplicates ({n})', { n: ids.length - new Set(ids).size }), icon: Delete02Icon, onclick: () => void removeDuplicates(pid) });
+        }
+      }
       out.push(...playlistManageEntries(pid, c.name, c.cover, colOwned));
     }
     sep();
@@ -2398,6 +2411,82 @@
     }
   }
 
+  /** Visibility picker opened from the badge next to the playlist title. */
+  let visMenu = $state<{ x: number; y: number } | null>(null);
+  const VIS_LABEL: Record<PlaylistPrivacy, string> = { PUBLIC: 'Public', UNLISTED: 'Unlisted', PRIVATE: 'Private' };
+  const visIcon = (v: PlaylistPrivacy) => (v === 'PUBLIC' ? Globe02Icon : v === 'UNLISTED' ? Link01Icon : SquareLock02Icon);
+  function visEntries(): MenuEntry[] {
+    const cur = plPrivacy?.value;
+    const hint: Record<PlaylistPrivacy, string> = {
+      PUBLIC: 'Anyone can search for and see it',
+      UNLISTED: 'Only people with the link can see it',
+      PRIVATE: 'Only you can see it',
+    };
+    return (['PUBLIC', 'UNLISTED', 'PRIVATE'] as PlaylistPrivacy[]).map((v) => ({
+      label: `${tr(VIS_LABEL[v])}${cur === v ? '  ✓' : ''} · ${tr(hint[v])}`,
+      icon: visIcon(v),
+      onclick: () => void setPlaylistPrivacy(v),
+    }));
+  }
+
+  /** "6 songs · 23 min" for the playlist header. */
+  function totalLength(tracks: Track[]): string {
+    const s = tracks.reduce((a, t) => a + (t.duration ?? 0), 0);
+    if (!s) return '';
+    const h = Math.floor(s / 3600);
+    const m = Math.round((s % 3600) / 60);
+    return h ? tr('{h} h {m} min', { h, m }) : tr('{m} min', { m: Math.max(1, m) });
+  }
+
+  function patchOpenPlaylist(pid: string, f: (tracks: Track[]) => Track[]) {
+    if (!collection || bareId(collection.playlist_id || collection.id) !== bareId(pid)) return;
+    const tracks = f(collection.tracks);
+    collection = { ...collection, tracks, track_count: tracks.length };
+    plRemember(collection.id, collection);
+  }
+
+  async function removeFromPlaylist(pid: string, t: Track) {
+    const before = collection?.tracks ?? [];
+    patchOpenPlaylist(pid, (ts) => ts.filter((x) => x.id !== t.id));
+    try {
+      await api.playlistRemoveVideos(bareId(pid), [t.id]);
+      toast(tr('Removed “{name}” from the playlist', { name: t.title }), 'info', 2200);
+      loadLibrary({ retries: 0, deferMs: 2500 });
+    } catch (e) {
+      patchOpenPlaylist(pid, () => before);
+      fail(e, "Couldn't remove this song", 'playlist');
+    }
+  }
+
+  async function moveInPlaylist(pid: string, t: Track, toTop: boolean) {
+    const before = collection?.tracks ?? [];
+    patchOpenPlaylist(pid, (ts) => {
+      const i = ts.findIndex((x) => x.id === t.id);
+      if (i < 0) return ts;
+      const rest = ts.filter((_, j) => j !== i);
+      return toTop ? [ts[i], ...rest] : [...rest, ts[i]];
+    });
+    try {
+      await api.playlistMove(bareId(pid), t.id, toTop);
+      toast(toTop ? tr('Moved to the top') : tr('Moved to the bottom'), 'info', 1800);
+    } catch (e) {
+      patchOpenPlaylist(pid, () => before);
+      fail(e, "Couldn't move this song", 'playlist');
+    }
+  }
+
+  async function removeDuplicates(pid: string) {
+    try {
+      const n = await api.playlistRemoveDuplicates(bareId(pid));
+      if (!n) { toast(tr('No duplicates in this playlist'), 'info', 2000); return; }
+      patchOpenPlaylist(pid, (ts) => { const seen = new Set<string>(); return ts.filter((x) => !x.id || (!seen.has(x.id) && !!seen.add(x.id))); });
+      toast(tr('Removed {n} duplicates', { n }), 'info', 2400);
+      loadLibrary({ retries: 0, deferMs: 2500 });
+    } catch (e) {
+      fail(e, "Couldn't remove duplicates", 'playlist');
+    }
+  }
+
   /** Playlist-only entries shared by the right-click menu and the hero "⋯". */
   function playlistManageEntries(id: string, name: string, cover: string | null | undefined, owned: boolean | null): MenuEntry[] {
     const out: MenuEntry[] = [];
@@ -2414,6 +2503,10 @@
       }
       out.push({ label: tr('Make a copy'), icon: Copy01Icon, onclick: () => void copyPlaylist(id, name) });
     }
+    out.push({
+      label: isPinned(id) ? tr('Unpin from sidebar') : tr('Pin to top of sidebar'), icon: Bookmark02Icon,
+      onclick: () => toast(togglePinned(id) ? tr('Pinned to the top') : tr('Unpinned'), 'info', 1600),
+    });
     if (bareId(id) !== 'LM' && bareId(id) !== 'SE') {
       out.push({ label: tr('Change cover'), icon: ImageAdd01Icon, onclick: () => void changePlaylistCover(bareId(id)) });
       if (customCover(id)) out.push({ label: tr('Use YouTube cover'), icon: Cancel01Icon, onclick: () => clearCustomCover(id) });
@@ -2442,7 +2535,7 @@
   }
 
   /** Optimistic: the playlist shows up right away, the account catches up. */
-  async function createPlaylist(title: string, vid?: string) {
+  async function createPlaylist(title: string, vid?: string, opts?: { description: string; privacy: PlaylistPrivacy }) {
     const tmp = `pending:${++pendingSeq}`;
     const cover = vid && player.track?.id === vid ? (player.track.cover ?? null) : null;
     const card: PlaylistCard = {
@@ -2453,7 +2546,9 @@
     patchPlaylists((pls) => [card, ...pls]);
     toast(tr('Created “{name}”', { name: title }), 'info', 2200);
     try {
-      const id = await api.playlistCreate(title);
+      const id = opts
+        ? await api.playlistCreateWith(title, opts.description || null, opts.privacy)
+        : await api.playlistCreate(title);
       const real = { ...card, id };
       pendingPls.push({ card: real, at: Date.now() });
       patchPlaylists((pls) => pls.map((p) => (p.id === tmp ? real : p)));
@@ -3719,11 +3814,22 @@
             <div class="cover"><Cover src={(collection.kind === 'playlist' && customCover(collection.playlist_id || collection.id)) || collection.cover} size={200} alt="" /></div>
             <div class="hero-meta">
               <div class="k">{collection.album_type || (collection.kind === 'album' ? tr('Album') : tr('Playlist'))}</div>
-              <h1>{collection.name}</h1>
+              {#if colOwned && !off.offline}
+                <h1><button class="hero-title-btn" type="button" title={tr('Click to rename')} onclick={() => void openEditPlaylist(collection!.playlist_id || collection!.id, collection!.name, collection!.cover)}>{collection.name}</button></h1>
+              {:else}
+                <h1>{collection.name}</h1>
+              {/if}
               <div class="sub">
                 {collection.author || artistsLine(collection.artists)}
                 {#if collection.year} · {collection.year}{/if}
-                {#if collection.track_count} · {collection.track_count}{/if}
+                {#if collection.track_count} · {tr('{n} songs', { n: collection.track_count })}{/if}
+                {#if collection.tracks.length && totalLength(collection.tracks)} · {totalLength(collection.tracks)}{/if}
+                {#if colOwned && plPrivacy && !off.offline}
+                  <button class="vis-badge" type="button" disabled={plPrivacy.busy} title={tr('Who can see this playlist')}
+                    onclick={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); visMenu = { x: r.left, y: r.bottom + 6 }; }}>
+                    <Hi icon={visIcon(plPrivacy.value)} size={14} /> {tr(VIS_LABEL[plPrivacy.value])}
+                  </button>
+                {/if}
               </div>
               {#if collection.kind === 'playlist' && collection.description}
                 <p class="hero-desc" title={collection.description}>{collection.description}</p>
@@ -5248,7 +5354,7 @@
 
 <Toast />
 {#if newPl}
-  <NewPlaylist onClose={() => (newPl = null)} onCreate={(t) => { void createPlaylist(t, newPl?.vid); }} />
+  <NewPlaylist onClose={() => (newPl = null)} onCreate={(t, o) => { void createPlaylist(t, newPl?.vid, o); }} />
 {/if}
 {#if editPl}
   {@const ep = editPl}
@@ -5259,6 +5365,9 @@
     onSaved={(n) => afterPlaylistEdit(ep.id, n)}
     onDeleted={() => afterPlaylistDelete(ep.id)}
   />
+{/if}
+{#if visMenu && plPrivacy}
+  <ContextMenu x={visMenu.x} y={visMenu.y} entries={visEntries()} onClose={() => (visMenu = null)} />
 {/if}
 {#if heroMenu && collection}
   <ContextMenu x={heroMenu.x} y={heroMenu.y} entries={heroMenuEntries()} onClose={() => (heroMenu = null)} />

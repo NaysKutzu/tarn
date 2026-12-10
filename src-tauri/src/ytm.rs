@@ -1343,6 +1343,33 @@ impl Ytm {
             .await
     }
 
+    pub async fn playlist_create_with(
+        &self,
+        title: &str,
+        description: Option<&str>,
+        privacy: Option<&str>,
+    ) -> Result<String> {
+        self.it().playlist_create_with(title, description, privacy).await
+    }
+
+    pub async fn playlist_remove_videos(&self, playlist_id: &str, video_ids: &[String]) -> Result<usize> {
+        self.it()
+            .playlist_remove_videos(playlist_id.trim_start_matches("VL"), video_ids)
+            .await
+    }
+
+    pub async fn playlist_remove_duplicates(&self, playlist_id: &str) -> Result<usize> {
+        self.it()
+            .playlist_remove_duplicates(playlist_id.trim_start_matches("VL"))
+            .await
+    }
+
+    pub async fn playlist_move(&self, playlist_id: &str, video_id: &str, to_top: bool) -> Result<()> {
+        self.it()
+            .playlist_move(playlist_id.trim_start_matches("VL"), video_id, to_top)
+            .await
+    }
+
     pub async fn playlist_delete(&self, playlist_id: &str) -> Result<()> {
         self.it().playlist_delete(playlist_id.trim_start_matches("VL")).await
     }

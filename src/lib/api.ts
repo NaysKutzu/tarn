@@ -110,6 +110,15 @@ export const api = {
   playlistAddAll: (target: string, source: string) =>
     invoke<void>('playlist_add_all', { target, source }),
   playlistDelete: (playlistId: string) => invoke<void>('playlist_delete', { playlistId }),
+  playlistCreateWith: (title: string, description: string | null, privacy: PlaylistPrivacy | null) =>
+    invoke<string>('playlist_create_with', { title, description, privacy }),
+  /** Remove every row of these songs from your playlist; returns rows removed. */
+  playlistRemoveVideos: (playlistId: string, videoIds: string[]) =>
+    invoke<number>('playlist_remove_videos', { playlistId, videoIds }),
+  playlistRemoveDuplicates: (playlistId: string) =>
+    invoke<number>('playlist_remove_duplicates', { playlistId }),
+  playlistMove: (playlistId: string, videoId: string, toTop: boolean) =>
+    invoke<void>('playlist_move', { playlistId, videoId, toTop }),
   /** Private copy of `source`; returns the new playlist id. */
   playlistCopy: (source: string, title: string) => invoke<string>('playlist_copy', { source, title }),
   librarySave: (id: string, save: boolean) => invoke<void>('library_save', { id, save }),
