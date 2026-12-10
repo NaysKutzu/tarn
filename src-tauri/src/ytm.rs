@@ -1331,6 +1331,28 @@ impl Ytm {
         self.it().playlist_set_privacy(bare, privacy).await
     }
 
+    pub async fn playlist_set_description(&self, playlist_id: &str, description: &str) -> Result<()> {
+        self.it()
+            .playlist_set_description(playlist_id.trim_start_matches("VL"), description)
+            .await
+    }
+
+    pub async fn playlist_add_all(&self, target: &str, source: &str) -> Result<()> {
+        self.it()
+            .playlist_add_all(target.trim_start_matches("VL"), source.trim_start_matches("VL"))
+            .await
+    }
+
+    pub async fn playlist_delete(&self, playlist_id: &str) -> Result<()> {
+        self.it().playlist_delete(playlist_id.trim_start_matches("VL")).await
+    }
+
+    pub async fn playlist_copy(&self, source: &str, title: &str) -> Result<String> {
+        self.it()
+            .playlist_copy(source.trim_start_matches("VL"), title)
+            .await
+    }
+
     pub async fn playlist_rename(&self, playlist_id: &str, title: &str) -> Result<()> {
         self.it().playlist_rename(playlist_id, title).await
     }

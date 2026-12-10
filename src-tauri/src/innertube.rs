@@ -621,15 +621,72 @@ impl InnerTube {
     }
 
     pub async fn playlist_rename(&self, playlist_id: &str, title: &str) -> Result<()> {
-        self.post(
-            "browse/edit_playlist",
-            json!({
-                "playlistId": playlist_id,
-                "actions": [{ "action": "ACTION_SET_PLAYLIST_NAME", "playlistName": title }]
-            }),
+        self.edit_playlist(
+            playlist_id,
+            json!([{ "action": "ACTION_SET_PLAYLIST_NAME", "playlistName": title }]),
         )
-        .await?;
+        .await
+    }
+
+    pub async fn playlist_set_description(&self, playlist_id: &str, description: &str) -> Result<()> {
+        self.edit_playlist(
+            playlist_id,
+            json!([{
+                "action": "ACTION_SET_PLAYLIST_DESCRIPTION",
+                "playlistDescription": description
+            }]),
+        )
+        .await
+    }
+
+    /// Append every song of `source` (any playlist or album list id) to
+    /// the user's playlist `target`, as YouTube's "Add to playlist" on a
+    /// whole playlist does.
+    pub async fn playlist_add_all(&self, target: &str, source: &str) -> Result<()> {
+        self.edit_playlist(
+            target,
+            json!([{ "action": "ACTION_ADD_PLAYLIST", "addedFullListId": source }]),
+        )
+        .await
+    }
+
+    /// `browse/edit_playlist` answers 200 with `status` set on failure.
+    async fn edit_playlist(&self, playlist_id: &str, actions: Value) -> Result<()> {
+        let v = self
+            .post(
+                "browse/edit_playlist",
+                json!({ "playlistId": playlist_id, "actions": actions }),
+            )
+            .await?;
+        match v["status"].as_str() {
+            None | Some("STATUS_SUCCEEDED") => Ok(()),
+            Some(st) => Err(anyhow!("edit playlist: {st}")),
+        }
+    }
+
+    /// Delete a playlist this account owns. Cannot be undone.
+    pub async fn playlist_delete(&self, playlist_id: &str) -> Result<()> {
+        self.post("playlist/delete", json!({ "playlistId": playlist_id }))
+            .await?;
         Ok(())
+    }
+
+    /// New private playlist holding a copy of `source`'s songs.
+    pub async fn playlist_copy(&self, source: &str, title: &str) -> Result<String> {
+        let v = self
+            .post(
+                "playlist/create",
+                json!({
+                    "title": title,
+                    "privacyStatus": "PRIVATE",
+                    "sourcePlaylistId": source
+                }),
+            )
+            .await?;
+        v["playlistId"]
+            .as_str()
+            .map(|s| s.to_string())
+            .ok_or_else(|| anyhow!("playlist copy: no id"))
     }
 
     pub async fn library_save(&self, id: &str, save: bool) -> Result<()> {

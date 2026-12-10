@@ -3,6 +3,7 @@
   import Hi from './Hi.svelte';
   import { sizedCover, localCover, lowerYtThumb, isYtPlaceholder } from '../cover';
   import { off } from '../offline.svelte';
+  import { customCover } from '../customCovers.svelte';
   import { ThumbsUpIcon, Bookmark02Icon } from '../icons';
 
   let {
@@ -61,7 +62,8 @@
     }
     return out;
   })());
-  let mosaic = $derived(kind === 'normal' && tiles.length >= 2);
+  let custom = $derived(kind === 'normal' ? customCover(id) : null);
+  let mosaic = $derived(kind === 'normal' && !custom && tiles.length >= 2);
   let iconSize = $derived(Math.max(14, Math.round(size * 0.42)));
 </script>
 
@@ -85,6 +87,14 @@
   >
     <Hi icon={Bookmark02Icon} size={iconSize} />
   </div>
+{:else if custom}
+  <img
+    class="custom {cls}"
+    src={custom}
+    style="width:{size}px;height:{size}px"
+    {alt}
+    draggable="false"
+  />
 {:else if mosaic}
   <div
     class="mosaic {cls}"
@@ -123,6 +133,7 @@
 {/if}
 
 <style>
+  .custom { object-fit: cover; display: block; border-radius: 6px; flex-shrink: 0; }
   .mosaic {
     display: grid;
     grid-template-columns: 1fr 1fr;

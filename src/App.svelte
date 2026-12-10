@@ -1,7 +1,6 @@
 <script lang="ts">
   import { t as tr, setLocale, localeOptions } from './lib/i18n.svelte';
   import Stats from './lib/components/Stats.svelte';
-  import PrivacyMenu from './lib/components/PrivacyMenu.svelte';
   import SmartPlaylists from './lib/components/SmartPlaylists.svelte';
   import PhoneRemote from './lib/components/PhoneRemote.svelte';
   import RemoteQuick from './lib/components/RemoteQuick.svelte';
@@ -70,7 +69,9 @@
   import { fail, authPrompt, toast } from './lib/toast';
   import { friendlyError, isAuthError } from './lib/errors';
   import { localLikes, isLocalLiked, setLocalLiked, localRecents, recordRecent, localSearchHistory, recordSearch, removeSearch, loadSidePanel, saveSidePanel, type SidePanelId } from './lib/local';
-  import {Home01Icon, Search01Icon, Compass01Icon, LibraryIcon, Settings02Icon, PlayIcon, PauseIcon, PreviousIcon, NextIcon, ShuffleIcon, RepeatIcon, RepeatOne01Icon, VolumeHighIcon, VolumeMute01Icon, FavouriteIcon, FavouriteFilledIcon, ThumbsDownIcon, Queue02Icon, Radio02Icon, Cancel01Icon, HistoryIcon, UserCircle02Icon, Logout03Icon, Login03Icon, MicVocalIcon, Bookmark02Icon, Notification01Icon, DiscordIcon, Globe02Icon, LanguageCircleIcon, Album02Icon, Playlist01Icon, MusicNote01Icon, SlidersHorizontalIcon, Download04Icon, ChartColumnIcon, Forward01Icon, WifiOff01Icon, CheckmarkCircle02Icon, Delete02Icon, MagicWand01Icon, PlayListAddIcon, Link01Icon, UserIcon, Add01Icon, ArrowRight01Icon, Share01Icon, MiniPlayerIcon, AudioWave01Icon, PaintBoardIcon, MoreHorizontalIcon, AutoMixIcon, PlayListSavedIcon, Tick02Icon} from './lib/icons';
+  import {Home01Icon, Search01Icon, Compass01Icon, LibraryIcon, Settings02Icon, PlayIcon, PauseIcon, PreviousIcon, NextIcon, ShuffleIcon, RepeatIcon, RepeatOne01Icon, VolumeHighIcon, VolumeMute01Icon, FavouriteIcon, FavouriteFilledIcon, ThumbsDownIcon, Queue02Icon, Radio02Icon, Cancel01Icon, HistoryIcon, UserCircle02Icon, Logout03Icon, Login03Icon, MicVocalIcon, Bookmark02Icon, Notification01Icon, DiscordIcon, Globe02Icon, LanguageCircleIcon, Album02Icon, Playlist01Icon, MusicNote01Icon, SlidersHorizontalIcon, Download04Icon, ChartColumnIcon, Forward01Icon, WifiOff01Icon, CheckmarkCircle02Icon, Delete02Icon, MagicWand01Icon, PlayListAddIcon, Link01Icon, UserIcon, Add01Icon, ArrowRight01Icon, Share01Icon, MiniPlayerIcon, AudioWave01Icon, PaintBoardIcon, MoreHorizontalIcon, AutoMixIcon, PlayListSavedIcon, Tick02Icon, PencilEdit01Icon, ImageAdd01Icon, Copy01Icon, SquareLock02Icon} from './lib/icons';
+  import EditPlaylist from './lib/components/EditPlaylist.svelte';
+  import { customCover, setCustomCover, clearCustomCover, fileToCover, pickImage } from './lib/customCovers.svelte';
   import { applyTheme, applyTransparency, applyFloating, ACCENTS, hexRgb, type Theme } from './lib/theme';
 
   const isMac =
@@ -2157,6 +2158,10 @@
         },
       });
     }
+    if (k.kind === 'playlist') {
+      const extra = playlistManageEntries(k.id, k.title, k.cover, null);
+      if (extra.length) { sep(); out.push(...extra); }
+    }
     sep();
     out.push({ label: tr('Open'), icon: ArrowRight01Icon, onclick: () => go(k.kind === 'artist' ? { id: 'artist', artistId: k.id } : k.kind === 'album' ? { id: 'album', albumId: k.id } : { id: 'playlist', playlistId: k.id }) });
     if (online) out.push({ label: tr('Copy link'), icon: Link01Icon, onclick: () => copyLink({ [k.kind]: k.id }) });
@@ -2233,6 +2238,191 @@
     ];
   }
   let queueMenu = $state<{ x: number; y: number } | null>(null);
+
+  // ---- Playlist management (edit / delete / cover / copy / merge) ----
+  type EditPl = {
+    id: string; name: string; description: string | null; privacy: PlaylistPrivacy | null;
+    cover: string | null; covers: string[]; startDelete: boolean;
+  };
+  let editPl = $state<EditPl | null>(null);
+  /** Hero "⋯" menu on a playlist / album page. */
+  let heroMenu = $state<{ x: number; y: number } | null>(null);
+  /** The open playlist is this account's own (editable). */
+  let colOwned = $derived(
+    !!collection && collection.kind === 'playlist' && !isSystemPlaylist(collection.playlist_id || collection.id) &&
+    (collection.owned || (!!plPrivacy && bareId(collection.playlist_id || collection.id) === plPrivacy.id)),
+  );
+
+  async function toggleSaveCollection() {
+    if (needAccount('save')) return;
+    const c0 = collection;
+    if (!c0) return;
+    const s = !c0.saved;
+    collection = { ...c0, saved: s };
+    try {
+      await api.librarySave(c0.playlist_id || c0.id, s);
+      toast(s ? tr('Saved to library') : tr('Removed from library'), 'info', 1800);
+      loadLibrary({ retries: 0 });
+    } catch (e) {
+      if (collection?.id === c0.id) collection = { ...collection!, saved: !s };
+      fail(e, "Couldn't save this", 'save');
+    }
+  }
+
+  function heroMenuEntries(): MenuEntry[] {
+    const c = collection;
+    if (!c) return [];
+    const out: MenuEntry[] = [];
+    const online = !off.offline;
+    const tracks = c.tracks.filter((t) => t.id);
+    const sep = () => { if (out.length && !('sep' in out[out.length - 1])) out.push({ sep: true }); };
+    if (online && tracks.length) out.push({ label: tr('Start radio'), icon: Radio02Icon, onclick: () => void startRadio(tracks[0].id) });
+    if (tracks.length) {
+      out.push({ label: tr('Play next'), icon: PlayListAddIcon, onclick: () => void api.queueAdd(tracks, true).then(() => toast(tr('Playing {n} songs next', { n: tracks.length }), 'info', 2200)) });
+      out.push({ label: tr('Add to queue'), icon: Queue02Icon, onclick: () => void api.queueAdd(tracks, false).then(() => toast(tr('Added {n} songs to the queue', { n: tracks.length }), 'info', 2200)) });
+    }
+    sep();
+    if (tracks.length) out.push({ label: tr('Export CSV'), icon: Link01Icon, onclick: () => void exportCollection() });
+    if (canExport && tracks.length && !exp?.running) {
+      out.push({ label: tr('Export as MP3'), icon: MusicNote01Icon, onclick: () => void exportMp3(c.tracks, c.name, c.kind === 'album') });
+    }
+    if (canExport && exp?.dir && !exp.running && exp.done + exp.skipped > 0) {
+      out.push({ label: tr('Open MP3 folder'), icon: ArrowRight01Icon, onclick: () => void api.exportReveal(exp?.dir).catch((e) => fail(e, "Couldn't open the folder")) });
+    }
+    if (c.kind === 'playlist') {
+      const pid = c.playlist_id || c.id;
+      sep();
+      if (colOwned && online && plPrivacy && bareId(pid) === plPrivacy.id) {
+        const cur = plPrivacy.value;
+        const opt = (v: PlaylistPrivacy, label: string): MenuEntry => ({ label: tr(label), icon: cur === v ? Tick02Icon : undefined, onclick: () => void setPlaylistPrivacy(v) });
+        out.push({
+          label: tr('Visibility: {v}', { v: tr(cur === 'PUBLIC' ? 'Public' : cur === 'UNLISTED' ? 'Unlisted' : 'Private') }),
+          icon: cur === 'PUBLIC' ? Globe02Icon : cur === 'UNLISTED' ? Link01Icon : SquareLock02Icon,
+          children: [opt('PUBLIC', 'Public'), opt('UNLISTED', 'Unlisted'), opt('PRIVATE', 'Private')],
+        });
+      }
+      out.push(...playlistManageEntries(pid, c.name, c.cover, colOwned));
+    }
+    sep();
+    if (online) out.push({ label: tr('Copy link'), icon: Link01Icon, onclick: () => copyLink({ [c.kind === 'album' ? 'album' : 'playlist']: c.playlist_id || c.id }) });
+    if (out.length && 'sep' in out[out.length - 1]) out.pop();
+    return out;
+  }
+
+  /** Auto-made lists you can't edit: Liked, Episodes, mixes, Recaps. */
+  function isSystemPlaylist(id: string): boolean {
+    const b = bareId(id);
+    return b === 'LM' || b === 'SE' || b.startsWith('RD') || b.startsWith('LRYR');
+  }
+
+  /** Playlists songs can be added to (yours, from the library). */
+  function playlistTargets(exceptId: string): { id: string; name: string }[] {
+    return (library?.playlists ?? []).filter((p) => !isSystemPlaylist(p.id) && bareId(p.id) !== bareId(exceptId));
+  }
+
+  async function openEditPlaylist(id: string, name: string, cover: string | null | undefined, startDelete = false) {
+    const bare = bareId(id);
+    if (needAccount('playlist')) return;
+    try {
+      const privacy = plPrivacy?.id === bare ? plPrivacy.value : await api.playlistPrivacy(bare);
+      if (!privacy) {
+        toast(tr('You can only edit playlists you made'), 'info', 2600);
+        return;
+      }
+      let description: string | null = null;
+      const open = collection && bareId(collection.playlist_id || collection.id) === bare ? collection : null;
+      if (open) description = open.description;
+      else {
+        try { description = (await api.playlistHead(bare)).description; } catch {}
+      }
+      const card = library?.playlists?.find((p) => bareId(p.id) === bare);
+      editPl = {
+        id: bare, name: open?.name || name, description, privacy,
+        cover: cover ?? card?.cover ?? open?.cover ?? null, covers: card?.covers ?? [], startDelete,
+      };
+    } catch (e) {
+      fail(e, "Couldn't open this playlist for editing", 'playlist');
+    }
+  }
+
+  function afterPlaylistEdit(id: string, next: { name: string; description: string; privacy: PlaylistPrivacy | null }) {
+    if (collection && bareId(collection.playlist_id || collection.id) === id) {
+      collection = { ...collection, name: next.name, description: next.description || null };
+      plRemember(collection.id, collection);
+    }
+    if (plPrivacy?.id === id && next.privacy) plPrivacy = { ...plPrivacy, value: next.privacy };
+    toast(tr('Playlist updated'), 'info', 2000);
+    loadLibrary({ retries: 0 });
+  }
+
+  function afterPlaylistDelete(id: string) {
+    plMem.delete(id);
+    toast(tr('Playlist deleted'), 'info', 2200);
+    if (view.id === 'playlist' && collection && bareId(collection.playlist_id || collection.id) === id) {
+      go({ id: 'library' });
+    }
+    loadLibrary({ retries: 0 });
+  }
+
+  async function changePlaylistCover(id: string) {
+    try {
+      const f = await pickImage();
+      if (!f) return;
+      setCustomCover(id, await fileToCover(f));
+      toast(tr('Cover changed (on this device)'), 'info', 2400);
+    } catch (e) {
+      fail(e, "Couldn't use this image");
+    }
+  }
+
+  async function copyPlaylist(id: string, name: string) {
+    if (needAccount('playlist')) return;
+    try {
+      await api.playlistCopy(bareId(id), tr('{name} (copy)', { name }));
+      toast(tr('Copied to a new private playlist'), 'info', 2400);
+      loadLibrary({ retries: 0 });
+    } catch (e) {
+      fail(e, "Couldn't copy this playlist", 'playlist');
+    }
+  }
+
+  async function addAllToPlaylist(target: { id: string; name: string }, source: string) {
+    if (needAccount('playlist')) return;
+    try {
+      await api.playlistAddAll(bareId(target.id), bareId(source));
+      toast(tr('Added the songs to {name}', { name: target.name }), 'info', 2400);
+      plMem.delete(bareId(target.id));
+      loadLibrary({ retries: 0 });
+    } catch (e) {
+      fail(e, "Couldn't add these songs", 'playlist');
+    }
+  }
+
+  /** Playlist-only entries shared by the right-click menu and the hero "⋯". */
+  function playlistManageEntries(id: string, name: string, cover: string | null | undefined, owned: boolean | null): MenuEntry[] {
+    const out: MenuEntry[] = [];
+    const online = !off.offline;
+    const system = isSystemPlaylist(id);
+    if (online && auth.signed_in) {
+      if (!system && owned !== false) out.push({ label: tr('Edit playlist'), icon: PencilEdit01Icon, onclick: () => void openEditPlaylist(id, name, cover) });
+      const targets = playlistTargets(id);
+      if (targets.length) {
+        out.push({
+          label: tr('Add songs to playlist'), icon: PlayListAddIcon,
+          children: targets.map((p): MenuEntry => ({ label: p.name, onclick: () => void addAllToPlaylist(p, id) })),
+        });
+      }
+      out.push({ label: tr('Make a copy'), icon: Copy01Icon, onclick: () => void copyPlaylist(id, name) });
+    }
+    if (bareId(id) !== 'LM' && bareId(id) !== 'SE') {
+      out.push({ label: tr('Change cover'), icon: ImageAdd01Icon, onclick: () => void changePlaylistCover(bareId(id)) });
+      if (customCover(id)) out.push({ label: tr('Use YouTube cover'), icon: Cancel01Icon, onclick: () => clearCustomCover(id) });
+    }
+    if (online && auth.signed_in && !system && owned !== false) {
+      out.push({ label: tr('Delete playlist'), icon: Delete02Icon, danger: true, onclick: () => void openEditPlaylist(id, name, cover, true) });
+    }
+    return out;
+  }
   /**
    * Playlists we just made. YouTube's library listing lags behind a create by
    * a while, so a refresh would drop them; keep them until the server has them.
@@ -3526,7 +3716,7 @@
         <div class="hero" style="min-height:260px;background:var(--bg-elev)">
           <div class="hero-shade"></div>
           <div class="hero-in">
-            <div class="cover"><Cover src={collection.cover} size={200} alt="" /></div>
+            <div class="cover"><Cover src={(collection.kind === 'playlist' && customCover(collection.playlist_id || collection.id)) || collection.cover} size={200} alt="" /></div>
             <div class="hero-meta">
               <div class="k">{collection.album_type || (collection.kind === 'album' ? tr('Album') : tr('Playlist'))}</div>
               <h1>{collection.name}</h1>
@@ -3535,47 +3725,47 @@
                 {#if collection.year} · {collection.year}{/if}
                 {#if collection.track_count} · {collection.track_count}{/if}
               </div>
+              {#if collection.kind === 'playlist' && collection.description}
+                <p class="hero-desc" title={collection.description}>{collection.description}</p>
+              {/if}
               <div class="hero-acts">
                 <button class="btn" type="button" onclick={() => playTracks(collection!.tracks, 0, collection!.cover)}><Hi icon={PlayIcon} size={18} /> {tr('Play')}</button>
                 <button class="btn ghost" type="button" onclick={async () => { await playTracks(collection!.tracks, 0, collection!.cover); api.setShuffle(true); }}><Hi icon={ShuffleIcon} size={18} /> {tr('Shuffle')}</button>
-                <button class="btn ghost" type="button" onclick={() => collection!.tracks[0] && startRadio(collection!.tracks[0].id)}><Hi icon={Radio02Icon} size={18} /> {tr('Radio')}</button>
+                {#if auth.signed_in && !off.offline && !colOwned}
+                  <button class="btn ghost icon {collection.saved ? 'on' : ''}" type="button"
+                    title={collection.saved ? tr('Remove from library') : tr('Save to library')} aria-label={collection.saved ? tr('Remove from library') : tr('Save to library')}
+                    onclick={toggleSaveCollection}>
+                    <Hi icon={collection.saved ? PlayListSavedIcon : Bookmark02Icon} size={19} />
+                  </button>
+                {/if}
                 {#if colSourceId && (!off.offline || colSrc)}
-                  <button class="btn ghost {colSrc && colSrc.done >= colSrc.total ? 'on' : ''}" type="button"
-                    title={!colSrc ? 'Download for offline listening' : colSrc.done < colSrc.total ? tr('Cancel download') : tr('Remove download')}
-                    onclick={() => toggleDownload()}>
-                    {#if !colSrc}
-                      <Hi icon={Download04Icon} size={18} /> {tr('Download')}
-                    {:else if colSrc.done >= colSrc.total}
-                      <Hi icon={CheckmarkCircle02Icon} size={18} /> {tr('Downloaded')}
-                    {:else}
-                      <Hi icon={Cancel01Icon} size={18} /> Cancel · {colSrc.done}/{colSrc.total}
-                    {/if}
+                  {#if colSrc && colSrc.done < colSrc.total}
+                    <button class="btn ghost sm-pill" type="button" title={tr('Cancel download')} onclick={() => toggleDownload()}>
+                      <Hi icon={Cancel01Icon} size={16} /> {colSrc.done}/{colSrc.total}
+                    </button>
+                  {:else}
+                    <button class="btn ghost icon {colSrc ? 'on' : ''}" type="button"
+                      title={colSrc ? tr('Remove download') : tr('Download for offline listening')} aria-label={colSrc ? tr('Remove download') : tr('Download')}
+                      onclick={() => toggleDownload()}>
+                      <Hi icon={colSrc ? CheckmarkCircle02Icon : Download04Icon} size={19} />
+                    </button>
+                  {/if}
+                {/if}
+                {#if colOwned && !off.offline}
+                  <button class="btn ghost icon" type="button" title={tr('Edit playlist')} aria-label={tr('Edit playlist')}
+                    onclick={() => void openEditPlaylist(collection!.playlist_id || collection!.id, collection!.name, collection!.cover)}>
+                    <Hi icon={PencilEdit01Icon} size={19} />
                   </button>
                 {/if}
-                {#if collection.tracks.length}
-                  <button class="btn ghost" type="button" title={tr('Copy this list as CSV (title, artist, album, duration, id)')} onclick={exportCollection}>
-                    <Hi icon={Link01Icon} size={18} /> {tr('Export CSV')}
+                {#if canExport && exp?.running}
+                  <button class="btn ghost sm-pill" type="button" title={tr('Cancel MP3 export')} onclick={() => cancelExport()}>
+                    <Hi icon={Cancel01Icon} size={16} /> {exportLabel()}
                   </button>
                 {/if}
-                {#if canExport && collection.tracks.length}
-                  <button class="btn ghost" type="button" title={exp?.running ? tr('Cancel MP3 export') : tr('Save every song as an MP3 file in your Music folder')}
-                    onclick={() => exp?.running ? cancelExport() : exportMp3(collection!.tracks, collection!.name, collection!.kind === 'album')}>
-                    <Hi icon={exp?.running ? Cancel01Icon : MusicNote01Icon} size={18} /> {exportLabel()}
-                  </button>
-                {/if}
-                {#if canExport && exp?.dir && !exp.running && exp.done + exp.skipped > 0}
-                  <button class="btn ghost" type="button" onclick={() => api.exportReveal(exp?.dir).catch((e) => fail(e, "Couldn't open the folder"))}>
-                    {tr('Open MP3 folder')}
-                  </button>
-                {/if}
-                {#if plPrivacy && !off.offline && collection.kind === 'playlist' && bareId(collection.playlist_id || collection.id) === plPrivacy.id}
-                  <PrivacyMenu value={plPrivacy.value} busy={plPrivacy.busy} onchange={setPlaylistPrivacy} />
-                {/if}
-                {#if auth.signed_in && !off.offline}
-                  <button class="btn ghost {collection.saved ? 'on' : ''}" type="button" onclick={async () => { if (needAccount('save')) return; const c0 = collection!; const s = !c0.saved; collection = { ...c0, saved: s }; try { await api.librarySave(c0.playlist_id || c0.id, s); loadLibrary({ retries: 0 }); } catch (e) { if (collection?.id === c0.id) collection = { ...collection!, saved: !s }; fail(e, "Couldn't save this", 'save'); } }}>
-                    <Hi icon={Bookmark02Icon} size={18} /> {collection.saved ? tr('Saved') : tr('Save')}
-                  </button>
-                {/if}
+                <button class="btn ghost icon" type="button" title={tr('More')} aria-label={tr('More')} aria-haspopup="menu"
+                  onclick={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); heroMenu = { x: r.left, y: r.bottom + 6 }; }}>
+                  <Hi icon={MoreHorizontalIcon} size={19} />
+                </button>
               </div>
             </div>
           </div>
@@ -5059,6 +5249,19 @@
 <Toast />
 {#if newPl}
   <NewPlaylist onClose={() => (newPl = null)} onCreate={(t) => { void createPlaylist(t, newPl?.vid); }} />
+{/if}
+{#if editPl}
+  {@const ep = editPl}
+  <EditPlaylist
+    id={ep.id} name={ep.name} description={ep.description} privacy={ep.privacy}
+    cover={ep.cover} covers={ep.covers} startDelete={ep.startDelete}
+    onClose={() => (editPl = null)}
+    onSaved={(n) => afterPlaylistEdit(ep.id, n)}
+    onDeleted={() => afterPlaylistDelete(ep.id)}
+  />
+{/if}
+{#if heroMenu && collection}
+  <ContextMenu x={heroMenu.x} y={heroMenu.y} entries={heroMenuEntries()} onClose={() => (heroMenu = null)} />
 {/if}
 {#if importOpen}
   <ImportPlaylist
